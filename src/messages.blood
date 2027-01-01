@@ -29,6 +29,56 @@ struct Launch {
 }
 
 @derive(std.Json)
+struct ReceiverStop {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    @std.Json(rename: "sessionId")
+    session_id: str
+}
+
+@derive(Copy, std.Json)
+struct Volume {
+    level: f64
+}
+
+@derive(std.Json)
+struct SetVolume {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    volume: Volume
+}
+
+@derive(Copy, std.Json)
+struct MuteVolume {
+    muted: bool
+}
+
+@derive(std.Json)
+struct SetMute {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    volume: MuteVolume
+}
+
+@derive(std.Json)
+struct FractionalSeek {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    @std.Json(rename: "mediaSessionId")
+    media_session_id: u64
+    @std.Json(rename: "currentTime")
+    current_time: f64
+}
+
+@derive(std.Json)
 struct Media {
     @std.Json(rename: "contentId")
     content_id: str
@@ -86,6 +136,22 @@ pub fn receiver_status(request_id: u64) -> str {
 pub fn launch(request_id: u64, app_id: str) -> str {
     std.json.encode(Launch { kind: "LAUNCH", request_id, app_id: app_id.clone() })
 }
+/// Stops the receiver application identified by session id.
+pub fn receiver_stop(request_id: u64, session_id: str) -> str {
+    std.json.encode(ReceiverStop { kind: "STOP", request_id, session_id: session_id.clone() })
+}
+/// Sets receiver volume. The caller must validate the level is finite and between 0 and 1.
+pub fn set_volume(request_id: u64, level: f64) -> str {
+    std.json.encode(SetVolume { kind: "SET_VOLUME", request_id, volume: Volume { level } })
+}
+/// Sets receiver mute state.
+pub fn set_mute(request_id: u64, muted: bool) -> str {
+    std.json.encode(SetMute { kind: "SET_VOLUME", request_id, volume: MuteVolume { muted } })
+}
+/// Seeks to a fractional time in seconds. Caller validates finite, non-negative time.
+pub fn seek_fractional(request_id: u64, media_session_id: u64, seconds: f64) -> str {
+    std.json.encode(FractionalSeek { kind: "SEEK", request_id, media_session_id, current_time: seconds })
+}
 /// Loads a buffered media URL. `content_type` is a MIME type.
 pub fn load(request_id: u64, content_id: str, content_type: str, autoplay: bool) -> str {
     std.json.encode(Load {
@@ -138,4 +204,11 @@ test "media requests encode session and time" {
     assert pause(3, 8) == "{\"type\":\"PAUSE\",\"requestId\":3,\"mediaSessionId\":8}"
     assert stop(4, 8) == "{\"type\":\"STOP\",\"requestId\":4,\"mediaSessionId\":8}"
     assert seek(5, 8, 63) == "{\"type\":\"SEEK\",\"requestId\":5,\"mediaSessionId\":8,\"currentTime\":63}"
+}
+
+test "receiver volume mute and fractional seeking produce standard JSON" {
+    assert receiver_stop(4, "app\"s") == "{\"type\":\"STOP\",\"requestId\":4,\"sessionId\":\"app\\\"s\"}"
+    assert set_volume(5, 0.5) == "{\"type\":\"SET_VOLUME\",\"requestId\":5,\"volume\":{\"level\":0.5}}"
+    assert set_mute(6, true) == "{\"type\":\"SET_VOLUME\",\"requestId\":6,\"volume\":{\"muted\":true}}"
+    assert seek_fractional(7, 42, 12.5) == "{\"type\":\"SEEK\",\"requestId\":7,\"mediaSessionId\":42,\"currentTime\":12.5}"
 }

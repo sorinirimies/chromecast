@@ -1,35 +1,32 @@
 # chromecast
 
-An experimental, native Blood library for building Google Cast senders. This is **not a working Chromecast player** and is not an implementation of the complete Google Cast SDK.
+Native Blood building blocks for a Google Cast sender. **Not a working Chromecast player or a full Google Cast SDK implementation.** No receiver has been authenticated or played media with this library.
 
-## Status
+## Implemented
 
-- `chromecast.discovery.query()` builds the multicast DNS PTR query for `_googlecast._tcp.local` as owned bytes. `chromecast.discovery.response_header()` checks and extracts a fixed DNS response header; it does not parse resource records or establish trust.
-- `chromecast.wire` provides Cast protobuf and length-prefix helpers with bounded decoding, and `chromecast.messages` builds JSON payloads for a subset of sender and media commands. These are protocol building blocks, not a connected sender.
-- Receiver discovery, live networking, secure transport, receiver authentication, Cast sessions and actual media control are not implemented or verified.
-- Never treat mDNS discovery or an encrypted connection alone as proof of receiver identity. Cast device authentication and its trust model must be implemented and independently reviewed before sending secrets or claiming authenticated communication.
-- No real Chromecast, other operating system, or end-to-end playback has been tested. Nothing here should be used in production.
+| Module | What it does |
+| --- | --- |
+| `chromecast.discovery*` | Bounded mDNS DNS parsing and TTL-aware resolution of PTR, SRV, TXT, A and AAAA records. Live IPv4/IPv6 QU queries collect unicast replies; explicit IPv4 source or caller-selected IPv6 scope is supported. Multicast-only announcements and automatic IPv6 interface selection are not supported. |
+| `chromecast.wire` | Bounded Cast v2.0 protobuf and length-prefix framing for UTF-8 and binary payloads. Newer protocol versions and chunking are unsupported. |
+| `chromecast.messages`, `chromecast.responses`, `chromecast.session` | Transport-independent sender state machine for routing, heartbeat, timeouts, launch, status, volume/mute and buffered media load/play/pause/stop/seek. Caller supplies a monotonic clock and handles all authenticated I/O; one application request may be pending at a time. |
+| `chromecast.device_auth`, `chromecast.auth_response` | Nonce challenge encoding, bounded response parsing, and construction of the signed transcript. **No signature, chain, or CRL verification.** |
 
-Blood is pre-alpha and may change incompatibly; its upstream also cautions about ownership-checker gaps and unaudited cryptography/TLS. This package currently has no dependencies or host capability grants; callers may pass capabilities, so manifest limits are not a complete sandbox.
+Discovery results are untrusted. Do not send a media URL or other application data on a connection until the receiver identity is verified. Blood 0.0.30’s public TLS API requires normal hostname/root verification and does not expose the peer’s exact certificate DER; Cast DeviceAuth needs that DER and a quarantined handshake before application I/O. The pure Blood provider is TLS 1.3 only and unaudited. See [transport design](docs/transport-design.md) for the missing interfaces and validation requirements. No alternate insecure mode or native-language shim is provided.
 
 ## Development
-
-Use an installed Blood compiler; the package does not pin a toolchain. Verify the latest stable version from official upstream release metadata before provisioning a fresh CI runner. Development checks used **Blood 0.0.30** on Linux x86-64, verified as the latest upstream release on 2027-01-01. The task-local official Linux archive was checked against its published SHA256SUMS; the globally installed compiler was not changed. The 0.0.30 check and lint passed, as did all 22 uncached tests in both default and release mode. Do not silently substitute a different toolchain if the desired one is unavailable.
 
 ```text
 blood --version
 blood check
-BLOOD_NO_VERDICT_CACHE=1 blood test
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 BLOOD_NO_VERDICT_CACHE=1 blood test --release
 blood lint
 ```
 
-This is a Blood library package, not an executable or a C-ABI library. `blood build` needs a binary entry or explicit FFI exports; neither is present. A temporary offline workspace consumer calling `chromecast.discovery.query()` was compiled and run on Linux x86-64 with Blood 0.0.30. Release-mode tests compile and run the tested code; neither check establishes device interoperability.
+Linux x86-64: 60 tests passed in both native and release mode on Blood 0.0.29. Tests cover synthetic protocol frames and local IPv4/IPv6 UDP sockets, not real receivers. Run host-network tests with the native engine; the VM does not provide their required host services. The manifest grants Net and Clock to tests only. The package has no native dependencies and no entry point or FFI exports. A consumer of the earlier library revision compiled and ran on Blood 0.0.30; the complete 60-test revision was not verified on 0.0.30. Verify the latest official release before provisioning CI rather than changing the workstation toolchain silently.
 
-## Roadmap before a useful sender
+## Next steps
 
-1. Parse bounded mDNS responses and safely resolve PTR/SRV/TXT/A/AAAA records; test malformed packets and real devices.
-2. Implement and verify Cast message framing, sender state and media commands.
-3. Establish an audited and compatible TLS/receiver-authentication approach without bypassing certificate or device identity validation.
-4. Exercise authenticated discovery, connection, playback and reconnection on documented receiver models and platforms.
-5. Publish only after independent interoperability/security review and release checks. Blood packages are Git/tag based. Blood Bank discovers a public GitHub repository with the `blood-lang` topic, a root `package.blood` without `entry`, and a top-level `///` description; it crawls daily. A SemVer tag such as `v0.1.0` permits consumers to pin a release. No public repository, topic, tag or release has been created. Chromecast is a Google mark: settle a public name before publication.
+1. Establish the TLS capabilities and Cast certificate, signature and CRL verification described in the transport design. Fail closed; do not deliver application frames before authentication.
+2. Verify live discovery, authenticated connection, heartbeats, and media controls on documented physical receiver models.
+3. Independently review interoperability and security before public release. [Blood Bank](https://bloodbank.console.so/about.html) discovers libraries from public GitHub repositories with the `blood-lang` topic, a root `package.blood` with no `entry`, and a leading `///` description. A SemVer Git tag allows users to pin their install. No public repository, topic or tag has been created. Chromecast is a Google trademark; choose a distinct public name before release.

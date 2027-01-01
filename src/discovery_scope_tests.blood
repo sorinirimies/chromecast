@@ -1,0 +1,41 @@
+namespace chromecast.discovery
+
+test "stale goodbye cannot remove newer address or another rrset member" {
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, one(a_record(1, 10, true), 2000000000))?
+    merge_observation(mut cache, one(a_record(2, 10, true), 2000000000))?
+    merge_observation(mut cache, one(a_record(1, 0, true), 1000000000))?
+    assert cache.len() == 2
+    merge_observation(mut cache, one(a_record(1, 0, true), 4000000000))?
+    assert cache.len() == 1
+    match cache[0].record.data { .A(b) => assert b[3] == 2, _ => assert false }
+}
+
+test "link local IPv6 retains received interface scope while global address does not" {
+    let records = decode_records(sample())?
+    let global_observation = Observation { source: .V6 { ip: std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, port: 5353, scope_id: 7 }, received_at_ns: 100, records: records.clone() }
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, global_observation)?
+    let devices = resolve_devices(cache, 101)
+    assert devices.len() == 1
+    assert devices[0].addresses[1].scope_id == 0
+    let j: u64 = 0
+    while j < records.len() {
+        if records[j].data is .Aaaa(bytes) {
+            let local = bytes.clone()
+            local[0] = 0xfe
+            local[1] = 0x80
+            records[j].data = .Aaaa(move local)
+        }
+        j = j + 1
+    }
+    let local_observation = Observation { source: .V6 { ip: std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, port: 5353, scope_id: 7 }, received_at_ns: 200, records: move records }
+    merge_observation(mut cache, local_observation)?
+    let updated = resolve_devices(cache, 201)
+    assert updated.len() == 1
+    let found = false
+    for a in updated[0].addresses {
+        if a.bytes.len() == 16 && a.bytes[0] == 0xfe { assert a.scope_id == 7; found = true }
+    }
+    assert found
+}

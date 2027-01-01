@@ -1,0 +1,76 @@
+namespace chromecast.discovery
+
+/// An address advertised for a discovered receiver, in network byte order.
+/// `scope_id == 0` means no IPv6 interface scope is known; link-local IPv6
+/// addresses with unknown scope cannot be used until the caller supplies one.
+pub struct DiscoveredAddress { pub bytes: Vec<u8>, pub scope_id: u32 }
+
+/// A DNS-SD receiver candidate assembled from an untrusted cache snapshot.
+/// This is not a verified receiver identity.
+pub struct DiscoveredDevice {
+    pub instance: DnsName,
+    pub service: ServiceTarget,
+    pub txt: Vec<Vec<u8>>,
+    pub addresses: Vec<DiscoveredAddress>,
+}
+
+priv fn same_name(a: DnsName, b: DnsName) -> bool {
+    let x = a.labels
+    let y = b.labels
+    if x.len() != y.len() { return false }
+    let i: u64 = 0
+    while i < x.len() { if x[i] != y[i] { return false }; i = i + 1 }
+    true
+}
+
+// Scope zero is unknown, not a wildcard: never join a known interface to an
+// unknown or different one when aggregating unsolicited DNS-SD data.
+priv fn compatible_scope(a: u32, b: u32) -> bool { a == b }
+
+/// Resolve live Cast PTR, SRV, TXT, A and AAAA records across observations.
+/// Output is a snapshot: callers must resolve again as TTLs expire. Only PTRs
+/// under `_googlecast._tcp.local` with a live SRV and at least one live address
+/// are returned. IPv6 scope zero is explicitly unknown, not a usable interface.
+pub fn resolve_devices(cache: Vec<CachedRecord>, now_ns: u64) -> Vec<DiscoveredDevice> {
+    let service_name = DnsName { labels: [11u8,95,103,111,111,103,108,101,99,97,115,116,4,95,116,99,112,5,108,111,99,97,108,0].to_vec() }
+    let devices = Vec.new<DiscoveredDevice>()
+    for ptr in cache {
+        if !record_live(ptr, now_ns) || !same_name(ptr.record.owner, service_name) { continue }
+        if ptr.record.data is .Ptr(instance) {
+            let target: Option<ServiceTarget> = .None
+            let latest_srv: u64 = 0
+            let txt = Vec.new<Vec<u8>>()
+            let latest_txt: u64 = 0
+            for rr in cache {
+                if !record_live(rr, now_ns) || !compatible_scope(ptr.scope_id, rr.scope_id) || !same_name(rr.record.owner, instance) { continue }
+                match rr.record.data {
+                    .Srv(s) => {
+                        if target.is_none() || rr.received_at_ns >= latest_srv { target = .Some(s.clone()); latest_srv = rr.received_at_ns }
+                    },
+                    .Txt(t) => {
+                        if rr.received_at_ns >= latest_txt { txt.clear(); for part in t { txt.push(part.clone()) }; latest_txt = rr.received_at_ns }
+                    },
+                    _ => {},
+                }
+            }
+            if move target is .Some(service) {
+                let addresses = Vec.new<DiscoveredAddress>()
+                for rr in cache {
+                    if !record_live(rr, now_ns) || !compatible_scope(ptr.scope_id, rr.scope_id) || !same_name(rr.record.owner, service.target) { continue }
+                    match rr.record.data {
+                        .A(bytes) => addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: 0 }),
+                        .Aaaa(bytes) => {
+                            let scope = if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { rr.scope_id } else { 0 }
+                            addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: scope })
+                        },
+                        _ => {},
+                    }
+                }
+                if addresses.len() > 0 {
+                    devices.push(DiscoveredDevice { instance: instance.clone(), service: move service, txt: move txt, addresses: move addresses })
+                }
+            }
+        }
+    }
+    devices
+}

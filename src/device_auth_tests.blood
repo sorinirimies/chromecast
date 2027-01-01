@@ -1,0 +1,13 @@
+namespace chromecast.device_auth
+
+// Explicit byte vector follows Open Screen's proto2 schema; no verifier is implied.
+test "challenge carries a 16-byte nonce with explicit signature and hash algorithms" {
+    let encoded = challenge([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    assert std.bytes.cmp(encoded.view_of(), b"\x0a\x16\x08\x01\x12\x10\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x18\x01") is .Equal
+}
+
+test "each challenge includes its own caller-supplied nonce" {
+    let a = challenge([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let b = challenge([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    assert std.bytes.cmp(a.view_of(), b.view_of()) != .Equal
+}

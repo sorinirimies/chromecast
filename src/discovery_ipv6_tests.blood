@@ -1,0 +1,25 @@
+namespace chromecast.discovery
+
+// Host IPv6 loopback is a real datagram socket; no multicast or external network.
+@target(os: "linux")
+test "IPv6 loopback receives and parses a DNS response" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let server = std.sys.Net.socket(.V6, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move server) }
+        std.sys.Net.set_v6_only(server, true)?
+        let loopback = std.sys.Ipv6Addr { hi: 0, lo: 1 }
+        std.sys.Net.bind(server, .V6 { ip: loopback, port: 0, scope_id: 0 })?
+        std.sys.Net.set_nonblocking(server, true)?
+        let port = std.sys.Net.local_port(server)?
+        let sender = std.sys.Net.socket(.V6, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move sender) }
+        let dst = std.sys.SocketAddr.V6 { ip: loopback, port, scope_id: 0 }
+        let p: Vec<u8> = [0u8,0,0x84,0,0,0,0,1,0,0,0,0,1,120,0,0,1,0,1,0,0,0,42,0,4,127,0,0,1].to_vec()
+        let count = std.sys.Net.send_to(sender, dst, p)?
+        assert count == p.len()
+        let batch = collect_unicast(server, 500, 1)?
+        assert batch.observations.len() == 1
+        assert batch.observations[0].records[0].ttl == 42
+        assert batch.observations[0].source is .V6 { .. }
+    }
+}

@@ -1,0 +1,90 @@
+namespace chromecast.auth_response
+
+// Independently encoded with protoc 36.2 using the Open Screen field numbers.
+priv fn golden() -> [u8] {
+    b"\x12\x2a\x0a\x03SIG\x12\x04CERT\x1a\x02CA\x20\x01\x2a\x100123456789abcdef\x30\x01\x3a\x03CRL"
+}
+
+test "protoc response and bound transcript" {
+    let r = parse(golden(), b"0123456789abcdef")?
+    assert std.bytes.cmp(r.signature.view_of(), b"SIG") is .Equal
+    assert std.bytes.cmp(r.certificate.view_of(), b"CERT") is .Equal
+    assert r.intermediates.len() == 1
+    assert std.bytes.cmp(r.crl.view_of(), b"CRL") is .Equal
+    let t = transcript(b"0123456789abcdef", b"TLS-DER")?
+    assert std.bytes.cmp(t.view_of(), b"0123456789abcdefTLS-DER") is .Equal
+}
+
+test "different nonce is rejected" {
+    let _r = parse(golden(), b"0123456789abcdeg") catch { Error.NonceMismatch => return, _ => ? }
+    assert false
+}
+
+test "truncation is rejected" {
+    let data = golden()
+    let _r = parse(data[..data.len() - 1], b"0123456789abcdef") catch { Error.Malformed => return, _ => ? }
+    assert false
+}
+
+test "unknown algorithms are rejected" {
+    let _r = parse(b"\x12\x2a\x0a\x03SIG\x12\x04CERT\x1a\x02CA\x20\x01\x2a\x100123456789abcdef\x30\x00\x3a\x03CRL", b"0123456789abcdef") catch { Error.Unsupported => return, _ => ? }
+    assert false
+}
+
+test "duplicate security fields are rejected" {
+    let _r = parse(b"\x12\x2c\x0a\x03SIG\x12\x04CERT\x1a\x02CA\x20\x01\x20\x01\x2a\x100123456789abcdef\x30\x01\x3a\x03CRL", b"0123456789abcdef") catch { Error.Malformed => return, _ => ? }
+    assert false
+}
+
+test "unbounded message and transcript are refused" {
+    let a = Vec.new<u8>()
+    let i: u64 = 0
+    while i <= 1048576 { a.push(0); i = i + 1 }
+    let _r = parse(a.view_of(), b"0123456789abcdef") catch { Error.TooLarge => return, _ => ? }
+    assert false
+}
+
+test "challenge and error messages cannot masquerade as responses" {
+    let _r = parse(b"\x1a\x00", b"0123456789abcdef") catch { Error.Unsupported => return, _ => ? }
+    assert false
+}
+
+test "bad transcript input is rejected" {
+    let _t = transcript(b"short", b"TLS-DER") catch { Error.Malformed => return, _ => ? }
+    assert false
+}
+
+test "protobuf overflowing length is rejected" {
+    let _r = parse(b"\x12\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02", b"0123456789abcdef") catch { Error.Malformed => return, _ => ? }
+    assert false
+}
+
+test "missing signed crl is rejected" {
+    let _r = parse(b"\x12\x25\x0a\x03SIG\x12\x04CERT\x1a\x02CA\x20\x01\x2a\x100123456789abcdef\x30\x01", b"0123456789abcdef") catch { Error.Malformed => return, _ => ? }
+    assert false
+}
+
+test "unknown protobuf extension is skipped" {
+    let data = Vec.new<u8>()
+    data.push_bytes(golden())
+    data.push_bytes(b"\x50\x01")
+    let r = parse(data.view_of(), b"0123456789abcdef")?
+    assert std.bytes.cmp(r.signature.view_of(), b"SIG") is .Equal
+}
+
+test "unknown protobuf group is refused" {
+    let data = Vec.new<u8>()
+    data.push_bytes(golden())
+    data.push_bytes(b"\x53\x54")
+    let _r = parse(data.view_of(), b"0123456789abcdef") catch { Error.Unsupported => return, _ => ? }
+    assert false
+}
+
+test "field budget is enforced before consuming more work" {
+    let data = Vec.new<u8>()
+    data.push_bytes(golden())
+    let i: u64 = 0
+    while i < 128 { data.push_bytes(b"\x50\x00"); i = i + 1 }
+    let _r = parse(data.view_of(), b"0123456789abcdef") catch { Error.TooLarge => return, _ => ? }
+    assert false
+}

@@ -1,0 +1,95 @@
+namespace chromecast.session
+
+fn incoming(source: str, ns: str, payload: str) -> chromecast.wire.CastMessage {
+    chromecast.wire.CastMessage { source_id: source.clone(), destination_id: "sender-1", r#namespace: ns.clone(), payload: chromecast.wire.Payload.Utf8(payload.clone()) }
+}
+
+test "fake receiver routes launch and media with matched requests" {
+    let s = new("sender-1", "CC1AD845", 5000, 10000, 65536)?
+    let root = open(mut s, 100)?
+    assert root.destination_id == "receiver-0"
+    let request = launch(mut s, 101)?
+    assert request.r#namespace == receiver_namespace()
+    let busy = try receiver_status(mut s, 102)
+    assert busy is .Err(.Busy)
+    let wrong = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":999,\"status\":{}}")
+    assert (try receive(mut s, wrong, 103)) is .Err(.InvalidMessage)
+    let response = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":1,\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"session-a\",\"transportId\":\"web-1\"}]}}")
+    let step = receive(mut s, response, 104)?
+    assert step.event is .ReceiverStatus(.Some(1))
+    assert step.outbound.len() == 1
+    assert step.outbound[0].destination_id == "web-1"
+    let media = load(mut s, "http://host/movie.mp4", "video/mp4", true, 105)?
+    assert media.destination_id == "web-1"
+    let response = incoming("web-1", media_namespace(), "{\"type\":\"MEDIA_STATUS\",\"requestId\":2,\"status\":[{\"mediaSessionId\":77,\"playerState\":\"PLAYING\"}]}")
+    let step2 = receive(mut s, response, 106)?
+    assert step2.event is .MediaStatus(.Some(2), .Some(77), .Some("PLAYING"))
+    let pause = control(mut s, .Pause, 107)?
+    match pause.payload {
+        .Utf8(payload) => assert payload == "{\"type\":\"PAUSE\",\"requestId\":3,\"mediaSessionId\":77}",
+        _ => assert false,
+    }
+}
+
+test "fake clock heartbeat responds and times out" {
+    let s = new("sender-1", "CC1AD845", 5, 10, 1024)?
+    let _root = open(mut s, 0)?
+    assert tick(mut s, 4)?.outbound.len() == 0
+    assert tick(mut s, 5)?.outbound.len() == 1
+    let ping = incoming("receiver-0", heartbeat_namespace(), "{\"type\":\"PING\"}")
+    let step = receive(mut s, ping, 6)?
+    assert step.outbound.len() == 1
+    match step.outbound[0].payload { .Utf8(payload) => assert payload == "{\"type\":\"PONG\"}", _ => assert false }
+    let pong = incoming("receiver-0", heartbeat_namespace(), "{\"type\":\"PONG\"}")
+    let _step = receive(mut s, pong, 7)?
+    assert tick(mut s, 10)?.outbound.len() == 1
+    assert (try tick(mut s, 20)) is .Err(.Timeout)
+    assert (try tick(mut s, 21)) is .Err(.Closed)
+}
+
+test "late response does not revive expired request" {
+    let s = new("sender-1", "CC1AD845", 100, 10, 1024)?
+    let _root = open(mut s, 0)?
+    let _request = receiver_status(mut s, 1)?
+    let response = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":1,\"status\":{}}")
+    assert (try receive(mut s, response, 11)) is .Err(.Timeout)
+    assert (try tick(mut s, 12)) is .Err(.Closed)
+}
+
+test "clock reversal invalid source and oversized data fail closed for the message" {
+    let s = new("sender-1", "CC1AD845", 5, 10, 10)?
+    let _root = open(mut s, 20)?
+    assert (try tick(mut s, 19)) is .Err(.ClockWentBack)
+    let bad = incoming("attacker", heartbeat_namespace(), "{\"type\":\"PING\"}")
+    assert (try receive(mut s, bad, 20)) is .Err(.InvalidMessage)
+    assert (try set_volume(mut s, 2.0, 20)) is .Err(.InvalidMessage)
+}
+
+test "receiver failure is correlated and permits recovery" {
+    let s = new("sender-1", "CC1AD845", 1000, 1000, 2048)?
+    let _root = open(mut s, 0)?
+    let _launch = launch(mut s, 1)?
+    let failure = incoming("receiver-0", receiver_namespace(), "{\"type\":\"LAUNCH_ERROR\",\"requestId\":1,\"reason\":\"APP_NOT_FOUND\"}")
+    let step = receive(mut s, failure, 2)?
+    assert step.event is .Failure("LAUNCH_ERROR", .Some(1), .Some("APP_NOT_FOUND"))
+    let retry = launch(mut s, 3)?
+    match retry.payload { .Utf8(payload) => assert payload.contains("\"requestId\":2"), _ => assert false }
+}
+
+test "app close clears stale media and connection close emits both channels" {
+    let s = new("sender-1", "CC1AD845", 1000, 1000, 4096)?
+    let _root = open(mut s, 0)?
+    let status = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"s\",\"transportId\":\"app\"}]}}")
+    let step = receive(mut s, status, 1)?
+    assert step.outbound.len() == 1
+    let app_closed = incoming("app", connection_namespace(), "{\"type\":\"CLOSE\"}")
+    assert receive(mut s, app_closed, 2)?.event is .AppClosed
+    assert (try media_status(mut s, 3)) is .Err(.NotReady)
+    let status2 = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"s2\",\"transportId\":\"app2\"}]}}")
+    let _step = receive(mut s, status2, 4)?
+    let outbound = close(mut s, 5)?
+    assert outbound.len() == 2
+    assert outbound[0].destination_id == "app2"
+    assert outbound[1].destination_id == "receiver-0"
+    assert (try tick(mut s, 6)) is .Err(.Closed)
+}

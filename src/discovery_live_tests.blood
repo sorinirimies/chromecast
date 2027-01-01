@@ -1,0 +1,43 @@
+namespace chromecast.discovery
+
+// Real host sockets on loopback only; no external network is contacted.
+test "loopback datagram collection decodes one response and honors packet limit" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let server = std.sys.Net.socket(.V4, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move server) }
+        std.sys.Net.bind(server, .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 })?
+        std.sys.Net.set_nonblocking(server, true)?
+        let port = std.sys.Net.local_port(server)?
+        let sender = std.sys.Net.socket(.V4, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move sender) }
+        let dst = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let p: Vec<u8> = [0u8,0,0x84,0,0,0,0,1,0,0,0,0,1,120,0,0,1,0,1,0,0,0,42,0,4,127,0,0,1].to_vec()
+        let count = std.sys.Net.send_to(sender, dst, p)?
+        assert count == p.len()
+        let batch = collect_unicast(server, 500, 1)?
+        assert batch.limit_reached
+        assert batch.malformed_packets == 0
+        assert batch.observations.len() == 1
+        assert batch.observations[0].records.len() == 1
+        assert batch.observations[0].records[0].ttl == 42
+    }
+}
+
+test "loopback counts malformed packets without presenting a receiver" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let server = std.sys.Net.socket(.V4, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move server) }
+        std.sys.Net.bind(server, .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 })?
+        std.sys.Net.set_nonblocking(server, true)?
+        let port = std.sys.Net.local_port(server)?
+        let sender = std.sys.Net.socket(.V4, .Datagram)?
+        defer { let _result = try std.sys.Net.close(move sender) }
+        let dst = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port }
+        let p: Vec<u8> = [0u8,1,2].to_vec()
+        let _count = std.sys.Net.send_to(sender, dst, p)?
+        let batch = collect_unicast(server, 500, 1)?
+        assert batch.limit_reached
+        assert batch.observations.len() == 0
+        assert batch.malformed_packets == 1
+    }
+}

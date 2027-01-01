@@ -1,0 +1,107 @@
+namespace chromecast.discovery
+
+/// A received packet's records and their unauthenticated source endpoint.
+/// `received_at_ns` is from the caller's monotonic clock, not wall time.
+pub struct Observation {
+    pub source: std.sys.SocketAddr,
+    pub received_at_ns: u64,
+    pub records: Vec<Record>,
+}
+
+/// Results for a single bounded discovery query. Malformed packets are counted,
+/// not interpreted as evidence that no device exists.
+pub struct DiscoveryBatch {
+    pub observations: Vec<Observation>,
+    pub malformed_packets: u64,
+    pub limit_reached: bool,
+}
+
+/// Send an mDNS query from an ephemeral IPv4 port and collect unicast responses.
+/// Requests legacy unicast replies. This does not receive multicast-only
+/// announcements. For IPv6 use `discover_unicast_v6` with an interface scope.
+/// The caller supplies Net and Clock.
+/// `timeout_ms` is at most 60 seconds; `max_packets` is at most 1024.
+/// This returns observations, not authenticated receiver identities.
+pub fn discover_unicast(timeout_ms: u64, max_packets: u64) -> DiscoveryBatch
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, DiscoveryError } {
+    discover_unicast_v4(std.sys.Ipv4Addr { addr: 0 }, timeout_ms, max_packets)?
+}
+
+/// Send an IPv4 query using `interface` as the local source address. Passing
+/// `0.0.0.0` lets the OS select a route; binding a specific interface address
+/// requests that source but multicast routing remains platform dependent.
+/// The caller may use `std.sys.Net.local_addrs` to enumerate IPv4 addresses.
+pub fn discover_unicast_v4(interface: std.sys.Ipv4Addr, timeout_ms: u64, max_packets: u64) -> DiscoveryBatch
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, DiscoveryError } {
+    if timeout_ms > 60000 || max_packets == 0 || max_packets > 1024 { fail .TooLarge }
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    defer { let _result = try std.sys.Net.close(move fd) }
+    std.sys.Net.bind(fd, .V4 { ip: interface, port: 0 })?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let packet = query()
+    // QU asks for unicast responses, in addition to the ephemeral source port.
+    packet[38] = 128
+    let dst = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0xe00000fb }, port: 5353 }
+    let sent = std.sys.Net.send_to(fd, dst, packet)?
+    if sent != packet.len() { fail .Malformed }
+    collect_unicast(fd, timeout_ms, max_packets)?
+}
+
+/// Query IPv6 link-local mDNS (`ff02::fb`) on a caller-selected interface.
+/// A nonzero numeric scope ID is required; the Blood Net service cannot enumerate
+/// IPv6 interface indices. Only unicast responses are collected, not multicast
+/// announcements. The limits and trust caveats match `discover_unicast`.
+pub fn discover_unicast_v6(scope_id: u32, timeout_ms: u64, max_packets: u64) -> DiscoveryBatch
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, DiscoveryError } {
+    if scope_id == 0 { fail .Malformed }
+    if timeout_ms > 60000 || max_packets == 0 || max_packets > 1024 { fail .TooLarge }
+    let fd = std.sys.Net.socket(.V6, .Datagram)?
+    defer { let _result = try std.sys.Net.close(move fd) }
+    std.sys.Net.set_v6_only(fd, true)?
+    std.sys.Net.bind(fd, .V6 { ip: std.sys.Ipv6Addr { hi: 0, lo: 0 }, port: 0, scope_id: 0 })?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let packet = query()
+    packet[38] = 128
+    let dst = std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0xff02000000000000, lo: 0xfb }, port: 5353, scope_id }
+    let sent = std.sys.Net.send_to(fd, dst, packet)?
+    if sent != packet.len() { fail .Malformed }
+    collect_unicast(fd, timeout_ms, max_packets)?
+}
+
+// Shared with loopback integration tests; fd ownership remains with caller.
+priv fn collect_unicast(fd: std.os.Fd, timeout_ms: u64, max_packets: u64) -> DiscoveryBatch
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let limit = timeout_ms * 1000000
+    let observations = Vec.new<Observation>()
+    let malformed: u64 = 0
+    let received: u64 = 0
+    let total_records: u64 = 0
+    let record_limit_hit = false
+    let buf = std.bytes.Bytes.with_capacity(9000)
+    while std.sys.Clock.now() - start < limit && received < max_packets {
+        buf.clear()
+        let result = try std.sys.Net.recv_from(fd, mut buf, 9000)
+        match result {
+            .Err(e) => {
+                match e.kind {
+                    .WouldBlock => std.sys.Clock.sleep(std.time.Duration { ns: 10000000 }),
+                    _ => fail e,
+                }
+            }
+            .Ok(info) => {
+                received = received + 1
+                let now = std.sys.Clock.now()
+                match try decode_records(buf.view_of()) {
+                    .Err(_) => { malformed = malformed + 1 }
+                    .Ok(records) => {
+                        if records.len() > 2048 - total_records { record_limit_hit = true; break }
+                        total_records = total_records + records.len()
+                        observations.push(Observation { source: move info.addr, received_at_ns: now, records: move records })
+                    }
+                }
+            }
+        }
+    }
+    DiscoveryBatch { observations: move observations, malformed_packets: malformed, limit_reached: received == max_packets || record_limit_hit }
+}

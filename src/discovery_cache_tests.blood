@@ -1,0 +1,38 @@
+namespace chromecast.discovery
+
+priv fn a_record(value: u8, ttl: u32, flush: bool) -> Record {
+    Record {
+        owner: DnsName { labels: [1u8, 120, 0].to_vec() }, ttl, cache_flush: flush,
+        data: RecordData.A([127u8, 0, 0, value].to_vec()),
+    }
+}
+priv fn one(r: Record, time: u64) -> Observation {
+    let records = Vec.new<Record>()
+    records.push(r.clone())
+    Observation { source: .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 5353 }, received_at_ns: time, records: move records }
+}
+
+test "cache merges distinct addresses refreshes TTL and expires at boundary" {
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, one(a_record(1, 2, false), 100))?
+    merge_observation(mut cache, one(a_record(2, 4, false), 200))?
+    assert cache.len() == 2
+    merge_observation(mut cache, one(a_record(1, 3, false), 300))?
+    assert cache.len() == 2
+    expire_records(mut cache, 3000000300)?
+    assert cache.len() == 1
+    assert record_live(cache[0], 3000000300)
+    expire_records(mut cache, 4000000200)?
+    assert cache.len() == 0
+}
+
+test "cache goodbye and flush honor the one-second mDNS grace period" {
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, one(a_record(1, 10, true), 1))?
+    merge_observation(mut cache, one(a_record(2, 10, true), 2))?
+    assert cache.len() == 2
+    merge_observation(mut cache, one(a_record(3, 10, true), 1000000002))?
+    assert cache.len() == 1
+    merge_observation(mut cache, one(a_record(3, 0, true), 1000000003))?
+    assert cache.len() == 0
+}

@@ -1,0 +1,314 @@
+namespace chromecast.session
+
+// A bounded, transport-independent Cast v2 sender. No I/O or trust decisions occur here.
+// Time arguments are monotonic milliseconds supplied by the caller.
+
+/// Errors surfaced by the sender state machine.
+@derive(Copy, Eq, Show)
+pub enum SessionError { InvalidConfig, Closed, Busy, NotReady, InvalidMessage, Timeout, ClockWentBack, RequestIdsExhausted }
+
+/// Namespace constants for the Cast v2 core protocol.
+pub fn connection_namespace() -> str { "urn:x-cast:com.google.cast.tp.connection" }
+/// Cast heartbeat namespace.
+pub fn heartbeat_namespace() -> str { "urn:x-cast:com.google.cast.tp.heartbeat" }
+/// Cast receiver namespace.
+pub fn receiver_namespace() -> str { "urn:x-cast:com.google.cast.receiver" }
+/// Cast media namespace.
+pub fn media_namespace() -> str { "urn:x-cast:com.google.cast.media" }
+
+struct Pending {
+    id: u64,
+    started: u64,
+    r#namespace: str,
+}
+
+/// Sender state. Use one session per established, independently authenticated transport.
+/// Only one application request is in flight at a time; heartbeat is independent.
+pub struct Session {
+    sender_id: str,
+    app_id: str,
+    interval_ms: u64,
+    timeout_ms: u64,
+    max_payload: u64,
+    last_time: u64,
+    last_ping: u64,
+    awaiting_pong: Option<u64>,
+    next_id: u64,
+    pending: Option<Pending>,
+    application: Option<chromecast.responses.ApplicationInfo>,
+    media_session_id: Option<u64>,
+    opened: bool,
+    closed: bool,
+}
+
+/// Informational receiver events. `request_id` is absent for unsolicited status.
+pub enum Event {
+    None,
+    ReceiverStatus(Option<u64>),
+    MediaStatus(Option<u64>, Option<u64>, Option<str>),
+    Failure(str, Option<u64>, Option<str>),
+    Other(str, Option<u64>),
+    AppClosed,
+    Closed,
+}
+
+/// Output of one receive or tick operation.
+pub struct Step {
+    pub outbound: Vec<chromecast.wire.CastMessage>,
+    pub event: Event,
+}
+
+/// Create an unopened session. The caller must enforce `max_payload` at framing too.
+pub fn new(sender_id: str, app_id: str, interval_ms: u64, timeout_ms: u64, max_payload: u64) -> Session fails { SessionError } {
+    if sender_id.is_empty() || app_id.is_empty() || interval_ms == 0 || timeout_ms == 0 || max_payload == 0 { fail .InvalidConfig }
+    Session { sender_id: sender_id.clone(), app_id: app_id.clone(), interval_ms, timeout_ms, max_payload,
+        last_time: 0, last_ping: 0, awaiting_pong: .None, next_id: 1, pending: .None,
+        application: .None, media_session_id: .None, opened: false, closed: false }
+}
+
+priv fn message(session: Session, target: str, r#namespace: str, payload: str) -> chromecast.wire.CastMessage {
+    chromecast.wire.CastMessage { source_id: session.sender_id.clone(), destination_id: target.clone(),
+        r#namespace: r#namespace.clone(), payload: chromecast.wire.Payload.Utf8(payload.clone()) }
+}
+
+priv fn check_time(mut session: Session, now_ms: u64) fails { SessionError } {
+    if session.closed || !session.opened { fail .Closed }
+    if now_ms < session.last_time { fail .ClockWentBack }
+    if session.pending is .Some(pending) {
+        if now_ms - pending.started >= session.timeout_ms { session.closed = true; fail .Timeout }
+    }
+    if session.awaiting_pong is .Some(sent) {
+        if now_ms - sent >= session.timeout_ms { session.closed = true; fail .Timeout }
+    }
+    session.last_time = now_ms
+}
+
+/// Open the root Cast channel after transport establishment. No trust verification is done here.
+pub fn open(mut session: Session, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    if session.opened || session.closed { fail .Closed }
+    session.opened = true
+    session.last_time = now_ms
+    session.last_ping = now_ms
+    message(session, "receiver-0", connection_namespace(), chromecast.messages.connect())
+}
+
+priv fn next_request(mut session: Session, r#namespace: str, now_ms: u64) -> u64 fails { SessionError } {
+    check_time(mut session, now_ms)?
+    if session.pending is .Some(_) { fail .Busy }
+    if session.next_id == std.u64.MAX { fail .RequestIdsExhausted }
+    let id = session.next_id
+    session.next_id = id + 1
+    session.pending = .Some(Pending { id, started: now_ms, r#namespace: r#namespace.clone() })
+    id
+}
+
+/// Request receiver status. Polling is the responsibility of the caller.
+pub fn receiver_status(mut session: Session, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let id = next_request(mut session, receiver_namespace(), now_ms)?
+    message(session, "receiver-0", receiver_namespace(), chromecast.messages.receiver_status(id))
+}
+
+/// Launch the configured receiver app.
+pub fn launch(mut session: Session, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let id = next_request(mut session, receiver_namespace(), now_ms)?
+    message(session, "receiver-0", receiver_namespace(), chromecast.messages.launch(id, session.app_id))
+}
+
+/// Stop the currently selected receiver application.
+pub fn receiver_stop(mut session: Session, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let .Some(app) = session.application else { fail .NotReady }
+    let app_session = app.session_id.clone()
+    let id = next_request(mut session, receiver_namespace(), now_ms)?
+    message(session, "receiver-0", receiver_namespace(), chromecast.messages.receiver_stop(id, app_session))
+}
+
+/// Set receiver volume in the closed interval [0, 1].
+pub fn set_volume(mut session: Session, level: f64, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    if !(level >= 0.0 && level <= 1.0) { fail .InvalidMessage }
+    let id = next_request(mut session, receiver_namespace(), now_ms)?
+    message(session, "receiver-0", receiver_namespace(), chromecast.messages.set_volume(id, level))
+}
+
+/// Mute or unmute the receiver.
+pub fn set_mute(mut session: Session, muted: bool, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let id = next_request(mut session, receiver_namespace(), now_ms)?
+    message(session, "receiver-0", receiver_namespace(), chromecast.messages.set_mute(id, muted))
+}
+
+/// Load a buffered media URL into the selected receiver application.
+pub fn load(mut session: Session, url: str, content_type: str, autoplay: bool, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    if url.is_empty() || content_type.is_empty() { fail .InvalidMessage }
+    let .Some(app) = session.application else { fail .NotReady }
+    let target = app.transport_id.clone()
+    let id = next_request(mut session, media_namespace(), now_ms)?
+    message(session, target, media_namespace(), chromecast.messages.load(id, url, content_type, autoplay))
+}
+
+/// Request the current application's media status.
+pub fn media_status(mut session: Session, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let .Some(app) = session.application else { fail .NotReady }
+    let target = app.transport_id.clone()
+    let id = next_request(mut session, media_namespace(), now_ms)?
+    message(session, target, media_namespace(), chromecast.messages.media_status(id))
+}
+
+/// Supported media controls.
+@derive(Copy, Eq, Show)
+pub enum Control { Play, Pause, Stop, Seek(u64) }
+
+/// Send a media control; seek is in whole seconds.
+pub fn control(mut session: Session, action: Control, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    let .Some(app) = session.application else { fail .NotReady }
+    let target = app.transport_id.clone()
+    let .Some(media_id) = session.media_session_id else { fail .NotReady }
+    let id = next_request(mut session, media_namespace(), now_ms)?
+    let payload = match action {
+        .Play => chromecast.messages.play(id, media_id),
+        .Pause => chromecast.messages.pause(id, media_id),
+        .Stop => chromecast.messages.stop(id, media_id),
+        .Seek(seconds) => chromecast.messages.seek(id, media_id, seconds),
+    }
+    message(session, target, media_namespace(), payload)
+}
+
+/// Seek to a finite, non-negative fractional second in the active media session.
+pub fn seek(mut session: Session, seconds: f64, now_ms: u64) -> chromecast.wire.CastMessage fails { SessionError } {
+    if !std.f64.is_finite(seconds) || seconds < 0.0 { fail .InvalidMessage }
+    let .Some(app) = session.application else { fail .NotReady }
+    let target = app.transport_id.clone()
+    let .Some(media_id) = session.media_session_id else { fail .NotReady }
+    let id = next_request(mut session, media_namespace(), now_ms)?
+    message(session, target, media_namespace(), chromecast.messages.seek_fractional(id, media_id, seconds))
+}
+
+/// Close application and root channels. The caller must send both messages before closing the transport.
+pub fn close(mut session: Session, now_ms: u64) -> Vec<chromecast.wire.CastMessage> fails { SessionError } {
+    check_time(mut session, now_ms)?
+    let outbound = Vec.new<chromecast.wire.CastMessage>()
+    if session.application is .Some(app) {
+        outbound.push(message(session, app.transport_id, connection_namespace(), chromecast.messages.close()))
+    }
+    outbound.push(message(session, "receiver-0", connection_namespace(), chromecast.messages.close()))
+    session.application = .None
+    session.media_session_id = .None
+    session.pending = .None
+    session.awaiting_pong = .None
+    session.closed = true
+    outbound
+}
+
+/// Advance the sender with a monotonic clock. Call regularly even when no commands run.
+/// Timeout closes the state; the caller must close the transport and start a fresh session.
+pub fn tick(mut session: Session, now_ms: u64) -> Step fails { SessionError } {
+    check_time(mut session, now_ms)?
+    let outbound = Vec.new<chromecast.wire.CastMessage>()
+    if session.awaiting_pong is .None && now_ms - session.last_ping >= session.interval_ms {
+        outbound.push(message(session, "receiver-0", heartbeat_namespace(), chromecast.messages.ping()))
+        session.awaiting_pong = .Some(now_ms)
+        session.last_ping = now_ms
+    }
+    Step { outbound: move outbound, event: .None }
+}
+
+priv fn correlated(mut session: Session, id: Option<u64>, r#namespace: str) -> bool {
+    if id is .Some(received) {
+        if session.pending is .Some(pending) {
+            if pending.id == received && pending.r#namespace == r#namespace {
+                session.pending = .None
+                return true
+            }
+        }
+        return false
+    }
+    true
+}
+
+/// Consume a complete CastMessage and produce protocol responses and a typed event.
+/// Rejects unrelated routing, malformed JSON, unknown request IDs and binary payloads.
+pub fn receive(mut session: Session, incoming: chromecast.wire.CastMessage, now_ms: u64) -> Step fails { SessionError } {
+    check_time(mut session, now_ms)?
+    if incoming.destination_id != session.sender_id && incoming.destination_id != "*" { fail .InvalidMessage }
+    let .Utf8(payload) = incoming.payload else { fail .InvalidMessage }
+    let parsed = chromecast.responses.parse(payload, session.max_payload) catch { _ => fail .InvalidMessage }
+    let outbound = Vec.new<chromecast.wire.CastMessage>()
+    let event = match parsed {
+        .Ping => {
+            if incoming.r#namespace != heartbeat_namespace() || incoming.source_id != "receiver-0" { fail .InvalidMessage }
+            outbound.push(message(session, incoming.source_id, heartbeat_namespace(), chromecast.messages.pong()))
+            Event.None
+        }
+        .Pong => {
+            if incoming.r#namespace != heartbeat_namespace() || incoming.source_id != "receiver-0" { fail .InvalidMessage }
+            session.awaiting_pong = .None
+            Event.None
+        }
+        .Close => {
+            if incoming.r#namespace != connection_namespace() { fail .InvalidMessage }
+            if incoming.source_id == "receiver-0" {
+                session.closed = true
+                Event.Closed
+            } else {
+                let .Some(app) = session.application else { fail .InvalidMessage }
+                if incoming.source_id != app.transport_id { fail .InvalidMessage }
+                session.application = .None
+                session.media_session_id = .None
+                if session.pending is .Some(pending) {
+                    if pending.r#namespace == media_namespace() { session.pending = .None }
+                }
+                Event.AppClosed
+            }
+        }
+        .ReceiverStatus(id, apps) => {
+            if incoming.r#namespace != receiver_namespace() || incoming.source_id != "receiver-0" { fail .InvalidMessage }
+            if !correlated(mut session, id, receiver_namespace()) { fail .InvalidMessage }
+            let selected: Option<chromecast.responses.ApplicationInfo> = .None
+            for app in apps {
+                if app.app_id == session.app_id {
+                    selected = .Some(chromecast.responses.ApplicationInfo { app_id: app.app_id.clone(), session_id: app.session_id.clone(), transport_id: app.transport_id.clone() })
+                }
+            }
+            let changed = match (session.application, selected) {
+                (.Some(old), .Some(new_app)) => old.transport_id != new_app.transport_id || old.session_id != new_app.session_id,
+                (.None, .None) => false,
+                _ => true,
+            }
+            if changed {
+                session.media_session_id = .None
+                if session.pending is .Some(pending) {
+                    if pending.r#namespace == media_namespace() { session.pending = .None }
+                }
+            }
+            session.application = move selected
+            if changed && session.application is .Some(app) {
+                outbound.push(message(session, app.transport_id, connection_namespace(), chromecast.messages.connect()))
+            }
+            Event.ReceiverStatus(id)
+        }
+        .MediaStatus(id, media_id, state) => {
+            if incoming.r#namespace != media_namespace() { fail .InvalidMessage }
+            let .Some(app) = session.application else { fail .NotReady }
+            if incoming.source_id != app.transport_id { fail .InvalidMessage }
+            if !correlated(mut session, id, media_namespace()) { fail .InvalidMessage }
+            session.media_session_id = media_id
+            Event.MediaStatus(id, media_id, move state)
+        }
+        .Failure(kind, id, reason) => {
+            if incoming.r#namespace != receiver_namespace() && incoming.r#namespace != media_namespace() { fail .InvalidMessage }
+            if incoming.r#namespace == receiver_namespace() && incoming.source_id != "receiver-0" { fail .InvalidMessage }
+            if incoming.r#namespace == media_namespace() {
+                let .Some(app) = session.application else { fail .NotReady }
+                if incoming.source_id != app.transport_id { fail .InvalidMessage }
+            }
+            if !correlated(mut session, id, incoming.r#namespace) { fail .InvalidMessage }
+            Event.Failure(move kind, id, move reason)
+        }
+        .Other(kind, id) => {
+            if incoming.source_id != "receiver-0" {
+                let .Some(app) = session.application else { fail .InvalidMessage }
+                if incoming.source_id != app.transport_id { fail .InvalidMessage }
+            }
+            Event.Other(move kind, id)
+        },
+    }
+    Step { outbound: move outbound, event: move event }
+}

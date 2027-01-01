@@ -1,0 +1,31 @@
+namespace chromecast.discovery
+
+test "receiver assembled from PTR SRV TXT and addresses with TTL" {
+    let records = decode_records(sample())?
+    let observation = Observation { source: .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 5353 }, received_at_ns: 100, records: move records }
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, observation)?
+    let devices = resolve_devices(cache, 101)
+    assert devices.len() == 1
+    assert devices[0].service.port == 8009
+    assert devices[0].txt.len() == 1
+    assert devices[0].addresses.len() == 2
+    assert devices[0].addresses[0].bytes.len() == 4
+    assert devices[0].addresses[1].bytes.len() == 16
+    assert devices[0].addresses[1].scope_id == 0
+    assert resolve_devices(cache, 10000000100).len() == 0
+}
+
+test "receiver records from separate packets merge independently of order" {
+    let records = decode_records(sample())?
+    let cache = Vec.new<CachedRecord>()
+    let i = records.len()
+    while i > 0 {
+        i = i - 1
+        let single = Vec.new<Record>()
+        single.push(records[i].clone())
+        let observation = Observation { source: .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 5353 }, received_at_ns: 100, records: move single }
+        merge_observation(mut cache, observation)?
+    }
+    assert resolve_devices(cache, 101).len() == 1
+}

@@ -1,0 +1,158 @@
+namespace chromecast.discovery
+
+/// A malformed or resource-exhausting DNS response.
+@derive(Copy, Eq, Show)
+pub enum DiscoveryError { Malformed, TooLarge }
+
+/// A DNS name as canonical uncompressed wire labels (ASCII lowercased).
+/// Label lengths and the terminal zero are retained, so dots inside labels
+/// and non-UTF-8 labels cannot be confused with separators.
+pub struct DnsName { pub labels: Vec<u8> }
+
+/// Resource-record data used by Cast service discovery.
+pub enum RecordData {
+    Ptr(DnsName),
+    Srv(ServiceTarget),
+    Txt(Vec<Vec<u8>>),
+    A(Vec<u8>),
+    Aaaa(Vec<u8>),
+}
+
+/// DNS-SD SRV target and connection parameters.
+pub struct ServiceTarget {
+    pub priority: u16,
+    pub weight: u16,
+    pub port: u16,
+    pub target: DnsName,
+}
+
+/// One decoded IN-class DNS record, including the cache-flush flag and TTL.
+pub struct Record {
+    pub owner: DnsName,
+    pub ttl: u32,
+    pub cache_flush: bool,
+    pub data: RecordData,
+}
+
+priv fn read16(d: [u8], at: u64) -> u16 {
+    (d[at].to_u16() << 8) | d[at + 1].to_u16()
+}
+
+priv fn read32(d: [u8], at: u64) -> u32 {
+    (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+}
+
+// Compression pointers must point backward, as specified by RFC 1035.
+// This also rules out all pointer cycles, including self pointers.
+priv fn name(d: [u8], mut at: u64) -> DnsName fails { DiscoveryError } {
+    let pos = at
+    let jumped = false
+    let steps: u64 = 0
+    let out = Vec.new<u8>()
+    loop {
+        if pos >= d.len() { fail .Malformed }
+        steps = steps + 1
+        if steps > 128 { fail .TooLarge }
+        let n = d[pos]
+        if (n & 192) == 192 {
+            if d.len() - pos < 2 { fail .Malformed }
+            let target = ((n & 63).to_u64() << 8) | d[pos + 1].to_u64()
+            if target >= pos { fail .Malformed }
+            if !jumped { at = pos + 2; jumped = true }
+            pos = target
+        } else {
+            if (n & 192) != 0 { fail .Malformed }
+            pos = pos + 1
+            if n == 0 {
+                if out.len() >= 255 { fail .TooLarge }
+                out.push(0)
+                if !jumped { at = pos }
+                return DnsName { labels: move out }
+            }
+            let count = n.to_u64()
+            if count > d.len() - pos { fail .Malformed }
+            if out.len() + count + 2 > 255 { fail .TooLarge }
+            out.push(n)
+            let end = pos + count
+            while pos < end {
+                let c = d[pos]
+                out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+                pos = pos + 1
+            }
+        }
+    }
+}
+
+/// Decode recognized records from one complete DNS response datagram.
+/// DNS names are untrusted bytes, not authenticated receiver identities.
+/// Packets above 65535 bytes, more than 512 total questions/records, malformed
+/// labels/pointers/lengths and truncated or error responses are rejected.
+pub fn decode_records(packet: [u8]) -> Vec<Record> fails { DiscoveryError } {
+    if packet.len() > 65535 { fail .TooLarge }
+    let .Some(header) = response_header(packet) else { fail .Malformed }
+    if (header.flags & 0x020f) != 0 { fail .Malformed }
+    let q = header.questions.to_u64()
+    let n = header.answers.to_u64() + header.authorities.to_u64() + header.additionals.to_u64()
+    if q + n > 512 { fail .TooLarge }
+    let at: u64 = 12
+    let i: u64 = 0
+    while i < q {
+        let _owner = name(packet, mut at)?
+        if packet.len() - at < 4 { fail .Malformed }
+        at = at + 4
+        i = i + 1
+    }
+    let records = Vec.new<Record>()
+    i = 0
+    while i < n {
+        let owner = name(packet, mut at)?
+        if packet.len() - at < 10 { fail .Malformed }
+        let kind = read16(packet, at)
+        let class = read16(packet, at + 2)
+        let ttl = read32(packet, at + 4)
+        let length = read16(packet, at + 8).to_u64()
+        at = at + 10
+        if length > packet.len() - at { fail .Malformed }
+        let end = at + length
+        if (class & 0x7fff) == 1 {
+            let data: Option<RecordData> = .None
+            if kind == 12 {
+                let cursor = at
+                let target = name(packet, mut cursor)?
+                if cursor != end { fail .Malformed }
+                data = .Some(RecordData.Ptr(move target))
+            } else if kind == 33 {
+                if length < 7 { fail .Malformed }
+                let cursor = at + 6
+                let target = name(packet, mut cursor)?
+                if cursor != end { fail .Malformed }
+                data = .Some(RecordData.Srv(ServiceTarget { priority: read16(packet, at), weight: read16(packet, at + 2), port: read16(packet, at + 4), target: move target }))
+            } else if kind == 16 {
+                let entries = Vec.new<Vec<u8>>()
+                let cursor = at
+                while cursor < end {
+                    let size = packet[cursor].to_u64()
+                    cursor = cursor + 1
+                    if size > end - cursor { fail .Malformed }
+                    let bytes = Vec.new<u8>()
+                    bytes.push_bytes(packet[cursor..cursor + size])
+                    entries.push(move bytes)
+                    cursor = cursor + size
+                }
+                data = .Some(RecordData.Txt(move entries))
+            } else if kind == 1 || kind == 28 {
+                if (kind == 1 && length != 4) || (kind == 28 && length != 16) { fail .Malformed }
+                let bytes = Vec.new<u8>()
+                bytes.push_bytes(packet[at..end])
+                data = if kind == 1 { .Some(RecordData.A(move bytes)) } else { .Some(RecordData.Aaaa(move bytes)) }
+            }
+            if move data is .Some(rdata) {
+                records.push(Record { owner: move owner, ttl, cache_flush: (class & 0x8000) != 0, data: move rdata })
+            }
+        }
+        at = end
+        i = i + 1
+    }
+    if at != packet.len() { fail .Malformed }
+    records
+}

@@ -1,0 +1,158 @@
+/// Bounded DeviceAuth response parsing; parsing is not authentication.
+namespace chromecast.auth_response
+
+/// A malformed, excessive, unsupported, or inconsistent response.
+@derive(Copy, Eq, Show)
+pub enum Error { Malformed, TooLarge, Unsupported, NonceMismatch }
+
+/// Untrusted values from a strictly parsed receiver response. None are verified.
+pub struct Response {
+    pub signature: Vec<u8>,
+    pub certificate: Vec<u8>,
+    pub intermediates: Vec<Vec<u8>>,
+    pub crl: Vec<u8>,
+}
+
+priv const MAX_PAYLOAD: u64 = 1048576
+priv const MAX_CHAIN: u64 = 16
+priv const MAX_FIELDS: u64 = 128
+
+priv fn varint(data: [u8], mut at: u64) -> u64 fails { Error } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while shift < 70 {
+        if at >= data.len() { fail .Malformed }
+        let b = data[at]
+        at = at + 1
+        if shift == 63 && b > 1 { fail .Malformed }
+        value = value | ((b & 127).to_u64() << shift)
+        if (b & 128) == 0 { return value }
+        shift = shift + 7
+    }
+    fail .Malformed
+}
+
+priv fn bytes(data: [u8], mut at: u64) -> [u8] fails { Error } {
+    let n = varint(data, mut at)?
+    if n > data.len() - at { fail .Malformed }
+    let start = at
+    at = at + n
+    data[start..at]
+}
+
+priv fn copy(data: [u8]) -> Vec<u8> {
+    let result = Vec.new<u8>()
+    result.push_bytes(data)
+    result
+}
+
+priv fn skip(data: [u8], mut at: u64, kind: u64) fails { Error } {
+    match kind {
+        0 => { let _v = varint(data, mut at)? }
+        1 => { if data.len() - at < 8 { fail .Malformed }; at = at + 8 }
+        2 => { let _v = bytes(data, mut at)? }
+        5 => { if data.len() - at < 4 { fail .Malformed }; at = at + 4 }
+        _ => fail .Unsupported
+    }
+}
+
+/// Parse one unframed DeviceAuthMessage. Accepts only a single response with
+/// explicit PKCS1-v1.5/SHA-256, the exact 16-byte challenge nonce, and a CRL.
+/// Limits: 1 MiB per message, 128 fields per message, 16 intermediate certs.
+/// Rejecting optional/default algorithms and missing CRLs is intentionally
+/// stricter than protobuf and may reject otherwise compatible receivers.
+/// This does not verify signatures, certificates, revocation, or peer identity.
+pub fn parse(data: [u8], nonce: [u8]) -> Response fails { Error } {
+    if data.len() > MAX_PAYLOAD { fail .TooLarge }
+    if nonce.len() != 16 { fail .Malformed }
+    let at: u64 = 0
+    let response: Option<Vec<u8>> = .None
+    let fields: u64 = 0
+    while at < data.len() {
+        fields = fields + 1
+        if fields > MAX_FIELDS { fail .TooLarge }
+        let key = varint(data, mut at)?
+        let id = key >> 3
+        let kind = key & 7
+        if id == 0 || id > 536870911 { fail .Malformed }
+        if id == 2 {
+            if kind != 2 || response is .Some(_) { fail .Malformed }
+            response = .Some(copy(bytes(data, mut at)?))
+        } else if id == 1 || id == 3 {
+            // A challenge or receiver error is not an authentication response.
+            fail .Unsupported
+        } else { skip(data, mut at, kind)? }
+    }
+    let .Some(body) = move response else { fail .Malformed }
+    parse_body(body.view_of(), nonce)?
+}
+
+priv fn parse_body(data: [u8], nonce: [u8]) -> Response fails { Error } {
+    let at: u64 = 0
+    let fields: u64 = 0
+    let signature: Option<Vec<u8>> = .None
+    let certificate: Option<Vec<u8>> = .None
+    let chain = Vec.new<Vec<u8>>()
+    let algorithm: Option<u64> = .None
+    let returned_nonce: Option<Vec<u8>> = .None
+    let hash: Option<u64> = .None
+    let crl: Option<Vec<u8>> = .None
+    while at < data.len() {
+        fields = fields + 1
+        if fields > MAX_FIELDS { fail .TooLarge }
+        let key = varint(data, mut at)?
+        let id = key >> 3
+        let kind = key & 7
+        if id == 0 || id > 536870911 { fail .Malformed }
+        if id == 4 || id == 6 {
+            if kind != 0 { fail .Malformed }
+            let value = varint(data, mut at)?
+            if id == 4 {
+                if algorithm is .Some(_) { fail .Malformed }
+                algorithm = .Some(value)
+            } else {
+                if hash is .Some(_) { fail .Malformed }
+                hash = .Some(value)
+            }
+        } else if id == 1 || id == 2 || id == 3 || id == 5 || id == 7 {
+            if kind != 2 { fail .Malformed }
+            let value = bytes(data, mut at)?
+            if value.len() == 0 { fail .Malformed }
+            if id == 1 {
+                if signature is .Some(_) { fail .Malformed }
+                signature = .Some(copy(value))
+            } else if id == 2 {
+                if certificate is .Some(_) { fail .Malformed }
+                certificate = .Some(copy(value))
+            } else if id == 3 {
+                if chain.len() >= MAX_CHAIN { fail .TooLarge }
+                chain.push(copy(value))
+            } else if id == 5 {
+                if returned_nonce is .Some(_) { fail .Malformed }
+                returned_nonce = .Some(copy(value))
+            } else {
+                if crl is .Some(_) { fail .Malformed }
+                crl = .Some(copy(value))
+            }
+        } else { skip(data, mut at, kind)? }
+    }
+    let .Some(sig) = move signature else { fail .Malformed }
+    let .Some(cert) = move certificate else { fail .Malformed }
+    let .Some(n) = move returned_nonce else { fail .Malformed }
+    let .Some(revocations) = move crl else { fail .Malformed }
+    if algorithm != .Some(1) || hash != .Some(1) { fail .Unsupported }
+    if std.bytes.cmp(n.view_of(), nonce) != .Equal { fail .NonceMismatch }
+    Response { signature: move sig, certificate: move cert, intermediates: move chain, crl: move revocations }
+}
+
+/// Construct the exact signed bytes, nonce followed by this connection's TLS
+/// peer leaf DER. This function performs no cryptographic verification. The
+/// caller must obtain the DER from the same live, handshake-verified session.
+pub fn transcript(nonce: [u8], tls_peer_der: [u8]) -> Vec<u8> fails { Error } {
+    if nonce.len() != 16 || tls_peer_der.len() == 0 { fail .Malformed }
+    if tls_peer_der.len() > MAX_PAYLOAD - 16 { fail .TooLarge }
+    let out = Vec.new<u8>()
+    out.push_bytes(nonce)
+    out.push_bytes(tls_peer_der)
+    out
+}

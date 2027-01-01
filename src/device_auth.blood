@@ -1,0 +1,30 @@
+namespace chromecast.device_auth
+
+/// The `urn:x-cast:com.google.cast.tp.deviceauth` namespace.
+pub const NAMESPACE: str = "urn:x-cast:com.google.cast.tp.deviceauth"
+
+/// Encodes an Open Screen DeviceAuthMessage containing a challenge using
+/// RSASSA-PKCS1-v1_5 and SHA-256. `nonce` must be a fresh, unpredictable 16-byte
+/// value supplied by a cryptographically secure random-number generator.
+///
+/// This only constructs a challenge. It does not authenticate a receiver;
+/// callers must validate the response, certificate chain, revocation status,
+/// nonce and signature over `nonce || peer_tls_certificate_der` first.
+/// Wire schema: https://github.com/chromium/openscreen/blob/main/cast/common/channel/proto/cast_channel.proto
+pub fn challenge(nonce: [u8; 16]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    // DeviceAuthMessage.challenge, a 22-byte length-delimited AuthChallenge.
+    out.push(0x0a)
+    out.push(22)
+    // signature_algorithm: RSASSA_PKCS1v15 (1).
+    out.push(0x08)
+    out.push(1)
+    // sender_nonce: 16 bytes.
+    out.push(0x12)
+    out.push(16)
+    for byte in nonce { out.push(byte) }
+    // hash_algorithm: SHA256 (1).
+    out.push(0x18)
+    out.push(1)
+    out
+}

@@ -1,0 +1,118 @@
+namespace chromecast.responses
+
+/// Parsing failures for untrusted Cast JSON.
+@derive(Copy, Eq, Show)
+pub enum ResponseError { TooLarge, Malformed, Unsupported }
+
+@derive(std.Json)
+struct Envelope {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: Option<u64>
+    status: Option<std.json.Value>
+    reason: Option<str>
+}
+
+@derive(std.Json)
+struct Application {
+    @std.Json(rename: "appId")
+    app_id: str
+    @std.Json(rename: "sessionId")
+    session_id: str
+    @std.Json(rename: "transportId")
+    transport_id: str
+}
+
+@derive(std.Json)
+struct ReceiverStatus {
+    applications: Option<Vec<Application>>
+}
+
+@derive(std.Json)
+struct ReceiverEnvelope {
+    status: ReceiverStatus
+}
+
+@derive(std.Json)
+struct MediaStatus {
+    @std.Json(rename: "mediaSessionId")
+    media_session_id: u64
+    @std.Json(rename: "playerState")
+    player_state: Option<str>
+}
+
+@derive(std.Json)
+struct MediaEnvelope {
+    status: Vec<MediaStatus>
+}
+
+/// Application identifiers returned by a receiver.
+pub struct ApplicationInfo {
+    pub app_id: str,
+    pub session_id: str,
+    pub transport_id: str,
+}
+
+/// The subset of receiver responses relevant to a Cast sender.
+pub enum Response {
+    Ping,
+    Pong,
+    Close,
+    ReceiverStatus(Option<u64>, Vec<ApplicationInfo>),
+    MediaStatus(Option<u64>, Option<u64>, Option<str>),
+    Failure(str, Option<u64>, Option<str>),
+    Other(str, Option<u64>),
+}
+
+/// Parse a bounded JSON Cast message. Unknown fields and message types are retained.
+/// The bound must be chosen by the caller before accepting network data.
+pub fn parse(data: str, max_bytes: u64) -> Response fails { ResponseError } {
+    if data.len() > max_bytes { fail .TooLarge }
+    let value = std.json.decode<Envelope>(data) catch { std.json.Bad { .. } => fail .Malformed }
+    if value.kind == "PING" { return .Ping }
+    if value.kind == "PONG" { return .Pong }
+    if value.kind == "CLOSE" { return .Close }
+    if value.kind == "RECEIVER_STATUS" {
+        let response = std.json.decode<ReceiverEnvelope>(data) catch { std.json.Bad { .. } => fail .Malformed }
+        let result = Vec.new<ApplicationInfo>()
+        if response.status.applications is .Some(apps) {
+            for app in apps {
+                result.push(ApplicationInfo { app_id: app.app_id.clone(), session_id: app.session_id.clone(), transport_id: app.transport_id.clone() })
+            }
+        }
+        return .ReceiverStatus(value.request_id, move result)
+    }
+    if value.kind == "MEDIA_STATUS" {
+        let response = std.json.decode<MediaEnvelope>(data) catch { std.json.Bad { .. } => fail .Malformed }
+        if response.status.len() == 0 { return .MediaStatus(value.request_id, .None, .None) }
+        let first = response.status[0]
+        return .MediaStatus(value.request_id, .Some(first.media_session_id), first.player_state.clone())
+    }
+    if value.kind == "INVALID_REQUEST" || value.kind == "LAUNCH_ERROR" || value.kind == "LOAD_FAILED" || value.kind == "LOAD_CANCELLED" {
+        return .Failure(move value.kind, value.request_id, move value.reason)
+    }
+    .Other(move value.kind, value.request_id)
+}
+
+test "headers accept optional request identifiers and unknown fields" {
+    assert parse("{\"type\":\"PING\"}", 100)? is .Ping
+    let b = parse("{\"type\":\"MEDIA_STATUS\",\"status\":[],\"requestId\":7}", 100)?
+    assert b is .MediaStatus(.Some(7), .None, .None)
+}
+
+test "receiver and media responses parse real-shaped independent fixtures" {
+    let receiver = parse("{\"type\":\"RECEIVER_STATUS\",\"requestId\":9,\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"session\",\"transportId\":\"web-1\",\"displayName\":\"Default Media Receiver\"}],\"volume\":{\"level\":0.5}}}", 1000)?
+    match receiver {
+        .ReceiverStatus(.Some(9), apps) => { assert apps.len() == 1; assert apps[0].transport_id == "web-1" }
+        _ => assert false
+    }
+    let media = parse("{\"type\":\"MEDIA_STATUS\",\"requestId\":3,\"status\":[{\"mediaSessionId\":77,\"playerState\":\"PLAYING\"}]}", 1000)?
+    assert media is .MediaStatus(.Some(3), .Some(77), .Some("PLAYING"))
+}
+
+test "reject malformed and oversized responses" {
+    assert (try parse("{", 100)) is .Err(.Malformed)
+    assert (try parse("{\"type\":\"PING\"}", 3)) is .Err(.TooLarge)
+    assert (try parse("{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{}]}}", 1000)) is .Err(.Malformed)
+}

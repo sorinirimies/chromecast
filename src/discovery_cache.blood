@@ -1,0 +1,89 @@
+namespace chromecast.discovery
+
+/// One cached DNS-SD record and the monotonic instant at which it was received.
+/// `scope_id` is the sender IPv6 interface scope when known, or zero. IPv4
+/// observations currently do not reveal the receiving interface.
+pub struct CachedRecord {
+    pub record: Record,
+    pub received_at_ns: u64,
+    pub scope_id: u32,
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() { if a[i] != b[i] { return false }; i = i + 1 }
+    true
+}
+
+priv fn kind(data: RecordData) -> u8 {
+    match data { .Ptr(_) => 1, .Srv(_) => 2, .Txt(_) => 3, .A(_) => 4, .Aaaa(_) => 5 }
+}
+
+priv fn same_data(a: RecordData, b: RecordData) -> bool {
+    match a {
+        .Ptr(x) => match b { .Ptr(y) => same_bytes(x.labels, y.labels), _ => false },
+        .Srv(x) => match b {
+            .Srv(y) => x.port == y.port && x.priority == y.priority && x.weight == y.weight && same_bytes(x.target.labels, y.target.labels),
+            _ => false,
+        },
+        .Txt(x) => match b {
+            .Txt(y) => {
+                if x.len() != y.len() { return false }
+                let i: u64 = 0
+                while i < x.len() { if !same_bytes(x[i], y[i]) { return false }; i = i + 1 }
+                true
+            },
+            _ => false,
+        },
+        .A(x) => match b { .A(y) => same_bytes(x, y), _ => false },
+        .Aaaa(x) => match b { .Aaaa(y) => same_bytes(x, y), _ => false },
+    }
+}
+
+/// True only if a record is within its advertised TTL at `now_ns`.
+/// A future observation or zero TTL is never treated as live.
+pub fn record_live(entry: CachedRecord, now_ns: u64) -> bool {
+    if now_ns < entry.received_at_ns || entry.record.ttl == 0 { return false }
+    now_ns - entry.received_at_ns < entry.record.ttl.to_u64() * 1000000000
+}
+
+/// Merge a whole decoded observation into a bounded, per-interface record cache.
+/// A TTL-zero goodbye removes the matching record; cache-flush replaces old
+/// RRsets but retains records received within one second, per mDNS grace rules.
+/// Returns TooLarge without modifying the cache when the input could exceed the
+/// 2048-record budget. A discovered record does not authenticate a receiver.
+pub fn merge_observation(mut cache: Vec<CachedRecord>, observation: Observation) fails { DiscoveryError } {
+    if cache.len() + observation.records.len() > 2048 { fail .TooLarge }
+    let scope = match observation.source { .V4 { .. } => 0u32, .V6 { scope_id, .. } => scope_id }
+    for incoming in observation.records {
+        let stale = false
+        for existing in cache {
+            if existing.scope_id == scope && existing.received_at_ns > observation.received_at_ns && kind(existing.record.data) == kind(incoming.data) && same_bytes(existing.record.owner.labels, incoming.owner.labels) && same_data(existing.record.data, incoming.data) { stale = true }
+        }
+        if stale { continue }
+        let i: u64 = 0
+        while i < cache.len() {
+            let old = cache[i]
+            let same_set = old.scope_id == scope && kind(old.record.data) == kind(incoming.data) && same_bytes(old.record.owner.labels, incoming.owner.labels)
+            let exact = same_set && same_data(old.record.data, incoming.data)
+            let flush_old = same_set && incoming.ttl != 0 && incoming.cache_flush && observation.received_at_ns >= old.received_at_ns && observation.received_at_ns - old.received_at_ns >= 1000000000
+            if exact || flush_old {
+                let _removed = cache.remove(i) catch { _ => fail .Malformed }
+            } else { i = i + 1 }
+        }
+        if incoming.ttl != 0 {
+            cache.push(CachedRecord { record: incoming.clone(), received_at_ns: observation.received_at_ns, scope_id: scope })
+        }
+    }
+}
+
+/// Drop expired records from a cache.
+pub fn expire_records(mut cache: Vec<CachedRecord>, now_ns: u64) fails { DiscoveryError } {
+    let i: u64 = 0
+    while i < cache.len() {
+        if !record_live(cache[i], now_ns) {
+            let _removed = cache.remove(i) catch { _ => fail .Malformed }
+        } else { i = i + 1 }
+    }
+}
