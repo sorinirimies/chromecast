@@ -1,0 +1,22 @@
+namespace chromecast.discovery
+
+/// Builds the multicast DNS PTR query for Google Cast receivers.
+///
+/// This only constructs a DNS datagram; sending it, processing responses,
+/// and authenticating a receiver are separate operations.
+pub fn query() -> Vec<u8> {
+    [
+        0u8, 0,  // transaction ID (zero for multicast DNS)
+        0, 0,  // query flags
+        0, 1,  // one question
+        0, 0,  // no answers
+        0, 0,  // no authority records
+        0, 0,  // no additional records
+        11, 95, 103, 111, 111, 103, 108, 101, 99, 97, 115, 116, // _googlecast
+        4, 95, 116, 99, 112, // _tcp
+        5, 108, 111, 99, 97, 108, // local
+        0,     // root label
+        0, 12, // PTR
+        0, 1,  // IN, multicast response requested
+    ].to_vec()
+}

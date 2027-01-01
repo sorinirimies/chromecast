@@ -1,0 +1,19 @@
+namespace chromecast.discovery
+
+test "dns response header decodes counts and flags" {
+    let packet: Vec<u8> = [0u8, 0, 0x84, 0, 0, 1, 0, 2, 0, 3, 0, 4].to_vec()
+    let .Some(header) = response_header(packet) else { assert false; return }
+    assert header.flags == 0x8400
+    assert header.questions == 1
+    assert header.answers == 2
+    assert header.authorities == 3
+    assert header.additionals == 4
+}
+
+test "dns response header rejects short query and nonstandard opcode" {
+    let short: Vec<u8> = [0u8, 0, 0x80].to_vec()
+    assert response_header(short).is_none()
+    assert response_header(query()).is_none()
+    let opcode: Vec<u8> = [0u8, 0, 0x88, 0, 0, 0, 0, 0, 0, 0, 0, 0].to_vec()
+    assert response_header(opcode).is_none()
+}

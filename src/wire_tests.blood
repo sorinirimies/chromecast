@@ -1,0 +1,93 @@
+namespace chromecast.wire
+
+// Independently encoded with protoc, using the Open Screen CastMessage field schema.
+test "protoc utf8 vector" {
+    let encoded = b"\x08\x00\x12\x08sender-0\x1a\x0areceiver-0\x22\x0furn:x-cast:test\x28\x00\x32\x05hello"
+    let msg = decode(encoded, 1024)?
+    assert msg.source_id == "sender-0"
+    assert msg.destination_id == "receiver-0"
+    assert msg.r#namespace == "urn:x-cast:test"
+    match msg.payload { .Utf8(s) => assert s == "hello", _ => assert false }
+    let m = CastMessage { source_id: "sender-0", destination_id: "receiver-0", r#namespace: "urn:x-cast:test", payload: .Utf8("hello") }
+    let actual = encode(m)
+    assert std.bytes.cmp(actual.view_of(), encoded) is .Equal
+}
+
+test "protoc binary vector" {
+    let encoded = b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x01\x3a\x02\x00\xff"
+    let msg = decode(encoded, 1024)?
+    match msg.payload { .Binary(b) => assert std.bytes.cmp(b.view_of(), b"\x00\xff") is .Equal, _ => assert false }
+    let b = Vec.new<u8>()
+    b.push(0)
+    b.push(255)
+    let m = CastMessage { source_id: "s", destination_id: "r", r#namespace: "n", payload: .Binary(move b) }
+    let actual = encode(m)
+    assert std.bytes.cmp(actual.view_of(), encoded) is .Equal
+}
+
+test "framing and bounds" {
+    let f = frame_encode(b"abc", 3)?
+    assert std.bytes.cmp(f.view_of(), b"\x00\x00\x00\x03abc") is .Equal
+    assert std.bytes.cmp(frame_decode(f.view_of(), 3)?, b"abc") is .Equal
+    let too_large = frame_encode(b"abc", 2) catch { WireError.TooLarge => Vec.new<u8>(), _ => ? }
+    assert too_large.len() == 0
+    let bad = frame_decode(b"\x00\x00\x00\x03ab", 3) catch { WireError.Malformed => b"", _ => ? }
+    assert bad.len() == 0
+}
+
+test "unknown protobuf fields" {
+    let encoded = b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x\x50\x96\x01\x59\x00\x00\x00\x00\x00\x00\x00\x00\x62\x02ab\x6d\x00\x00\x00\x00"
+    let msg = decode(encoded, 1024)?
+    assert msg.source_id == "s"
+}
+
+test "invalid data rejected" {
+    let _message = decode(b"\x08\x00\x12\x01\xff", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}
+
+test "unknown groups and nesting" {
+    let encoded = b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x\x53\x5b\x60\x01\x5c\x54"
+    let msg = decode(encoded, 1024)?
+    assert msg.source_id == "s"
+}
+
+test "mismatched groups rejected" {
+    let _msg = decode(b"\x53\x5c", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}
+
+test "truncated varint rejected" {
+    let _msg = decode(b"\x08\x80", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}
+
+test "overflow varint rejected" {
+    let _msg = decode(b"\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}
+
+test "frame size checked before body" {
+    let _bytes = frame_decode(b"\x00\x00\x00\x04", 3) catch { WireError.TooLarge => return, _ => ? }
+    assert false
+}
+
+test "malformed utf8 rejected" {
+    let _msg = decode(b"\x08\x00\x12\x01\xff\x1a\x01r\x22\x01n\x28\x00\x32\x01x", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}
+
+test "unsupported version rejected" {
+    let _msg = decode(b"\x08\x01\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x", 1024) catch { WireError.Unsupported => return, _ => ? }
+    assert false
+}
+
+test "chunking rejected" {
+    let _msg = decode(b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x\x40\x01", 1024) catch { WireError.Unsupported => return, _ => ? }
+    assert false
+}
+
+test "both payloads rejected" {
+    let _msg = decode(b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x\x3a\x00", 1024) catch { WireError.Malformed => return, _ => ? }
+    assert false
+}

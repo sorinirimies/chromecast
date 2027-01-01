@@ -1,0 +1,5 @@
+/// Native Blood building blocks for Google Cast senders.
+///
+/// This package is at an early stage; it cannot yet discover or authenticate
+/// receivers, establish a Cast session, or control playback.
+namespace chromecast

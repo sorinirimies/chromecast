@@ -1,0 +1,188 @@
+namespace chromecast.wire
+
+/// Errors from untrusted Cast framing or protobuf data.
+@derive(Copy, Eq, Show)
+pub enum WireError { Malformed, TooLarge, Unsupported }
+
+/// The two permitted Cast message payload types.
+pub enum Payload { Utf8(str), Binary(Vec<u8>) }
+
+/// A protocol-version-zero, unchunked Cast message.
+pub struct CastMessage {
+    pub source_id: str,
+    pub destination_id: str,
+    pub r#namespace: str,
+    pub payload: Payload,
+}
+
+priv fn varint(mut out: Vec<u8>, value: u64) {
+    let n = value
+    while n >= 128 {
+        out.push(((n & 127) | 128).to_u8())
+        n = n >> 7
+    }
+    out.push(n.to_u8())
+}
+
+priv fn field_bytes(mut out: Vec<u8>, tag: u8, data: [u8]) {
+    out.push(tag)
+    varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+/// Encode an unframed CastMessage protobuf.
+pub fn encode(message: CastMessage) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push(8)
+    out.push(0)
+    field_bytes(mut out, 18, std.bytes.of_str(message.source_id))
+    field_bytes(mut out, 26, std.bytes.of_str(message.destination_id))
+    field_bytes(mut out, 34, std.bytes.of_str(message.r#namespace))
+    match message.payload {
+        .Utf8(s) => {
+            out.push(40)
+            out.push(0)
+            field_bytes(mut out, 50, std.bytes.of_str(s))
+        }
+        .Binary(b) => {
+            out.push(40)
+            out.push(1)
+            field_bytes(mut out, 58, b.view_of())
+        }
+    }
+    out
+}
+
+priv fn read_varint(data: [u8], mut at: u64) -> u64 fails { WireError } {
+    let result: u64 = 0
+    let shift: u64 = 0
+    while shift < 70 {
+        if at >= data.len() { fail .Malformed }
+        let byte = data[at]
+        at = at + 1
+        if shift == 63 && byte > 1 { fail .Malformed }
+        result = result | ((byte & 127).to_u64() << shift)
+        if (byte & 128) == 0 { return result }
+        shift = shift + 7
+    }
+    fail .Malformed
+}
+
+priv fn read_slice(data: [u8], mut at: u64) -> [u8] fails { WireError } {
+    let n = read_varint(data, mut at)?
+    if n > data.len() - at { fail .Malformed }
+    let begin = at
+    at = at + n
+    data[begin..at]
+}
+
+priv fn text(data: [u8]) -> str fails { WireError } {
+    std.text.from_utf8_slice(data) catch { std.Malformed { .. } => fail .Malformed }
+}
+
+priv fn skip(data: [u8], mut at: u64, wire: u64, group: u64, depth: u64) fails { WireError } {
+    match wire {
+        0 => { let _n = read_varint(data, mut at)? }
+        1 => {
+            if data.len() - at < 8 { fail .Malformed }
+            at = at + 8
+        }
+        2 => { let _bytes = read_slice(data, mut at)? }
+        3 => {
+            if depth >= 16 { fail .TooLarge }
+            while at < data.len() {
+                let key = read_varint(data, mut at)?
+                let id = key >> 3
+                let kind = key & 7
+                if id == 0 || id > 536870911 { fail .Malformed }
+                if kind == 4 {
+                    if id != group { fail .Malformed }
+                    return
+                }
+                skip(data, mut at, kind, id, depth + 1)?
+            }
+            fail .Malformed
+        }
+        4 => fail .Malformed
+        5 => {
+            if data.len() - at < 4 { fail .Malformed }
+            at = at + 4
+        }
+        _ => fail .Unsupported
+    }
+}
+
+/// Decode an unframed protobuf, bounded before processing by `max_bytes`.
+pub fn decode(data: [u8], max_bytes: u64) -> CastMessage fails { WireError } {
+    if data.len() > max_bytes { fail .TooLarge }
+    let at: u64 = 0
+    let version: Option<u64> = .None
+    let source: Option<str> = .None
+    let destination: Option<str> = .None
+    let r#namespace: Option<str> = .None
+    let kind: Option<u64> = .None
+    let utf8: Option<str> = .None
+    let binary: Option<Vec<u8>> = .None
+    while at < data.len() {
+        let key = read_varint(data, mut at)?
+        let field = key >> 3
+        let wire = key & 7
+        if field == 0 || field > 536870911 { fail .Malformed }
+        if field == 1 || field == 5 || field == 8 || field == 9 {
+            if wire != 0 { fail .Malformed }
+            let value = read_varint(data, mut at)?
+            if field == 1 { version = .Some(value) }
+            if field == 5 { kind = .Some(value) }
+            if field == 8 && value != 0 { fail .Unsupported }
+            if field == 9 { fail .Unsupported }
+        } else if field == 2 || field == 3 || field == 4 || field == 6 || field == 7 {
+            if wire != 2 { fail .Malformed }
+            let bytes = read_slice(data, mut at)?
+            if field == 2 { source = .Some(text(bytes)?) }
+            if field == 3 { destination = .Some(text(bytes)?) }
+            if field == 4 { r#namespace = .Some(text(bytes)?) }
+            if field == 6 { utf8 = .Some(text(bytes)?) }
+            if field == 7 {
+                let copy = Vec.new<u8>()
+                copy.push_bytes(bytes)
+                binary = .Some(move copy)
+            }
+        } else {
+            skip(data, mut at, wire, field, 0)?
+        }
+    }
+    let .Some(v) = version else { fail .Malformed }
+    if v != 0 { fail .Unsupported }
+    let .Some(s) = move source else { fail .Malformed }
+    let .Some(d) = move destination else { fail .Malformed }
+    let .Some(n) = move r#namespace else { fail .Malformed }
+    let .Some(k) = kind else { fail .Malformed }
+    let p = if k == 0 {
+        if binary is .Some(_) { fail .Malformed }
+        let .Some(u) = move utf8 else { fail .Malformed }
+        Payload.Utf8(move u)
+    } else if k == 1 {
+        if utf8 is .Some(_) { fail .Malformed }
+        let .Some(b) = move binary else { fail .Malformed }
+        Payload.Binary(move b)
+    } else { fail .Unsupported }
+    CastMessage { source_id: move s, destination_id: move d, r#namespace: move n, payload: move p }
+}
+
+/// Encode one 4-byte big-endian length-prefixed frame.
+pub fn frame_encode(data: [u8], max_bytes: u64) -> Vec<u8> fails { WireError } {
+    if data.len() > max_bytes || data.len() > 4294967295 { fail .TooLarge }
+    let out = Vec.new<u8>()
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(data)
+    out
+}
+
+/// Validate a single frame and return its payload without copying.
+pub fn frame_decode(data: [u8], max_bytes: u64) -> [u8] fails { WireError } {
+    if data.len() < 4 { fail .Malformed }
+    let n = (data[0].to_u64() << 24) | (data[1].to_u64() << 16) | (data[2].to_u64() << 8) | data[3].to_u64()
+    if n > max_bytes { fail .TooLarge }
+    if n != data.len() - 4 { fail .Malformed }
+    data[4..]
+}

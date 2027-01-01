@@ -1,0 +1,141 @@
+namespace chromecast.messages
+
+// JSON payloads only. The caller routes these on the appropriate Cast namespace.
+// Media fields follow Google's Web Receiver message reference:
+// https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages
+
+@derive(std.Json)
+struct Simple {
+    @std.Json(rename: "type")
+    kind: str
+}
+
+@derive(std.Json)
+struct Request {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+}
+
+@derive(std.Json)
+struct Launch {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    @std.Json(rename: "appId")
+    app_id: str
+}
+
+@derive(std.Json)
+struct Media {
+    @std.Json(rename: "contentId")
+    content_id: str
+    @std.Json(rename: "contentType")
+    content_type: str
+    @std.Json(rename: "streamType")
+    stream_type: str
+}
+
+@derive(std.Json)
+struct Load {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    media: Media
+    autoplay: bool
+}
+
+@derive(std.Json)
+struct MediaRequest {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    @std.Json(rename: "mediaSessionId")
+    media_session_id: u64
+}
+
+@derive(std.Json)
+struct Seek {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(rename: "requestId")
+    request_id: u64
+    @std.Json(rename: "mediaSessionId")
+    media_session_id: u64
+    @std.Json(rename: "currentTime")
+    current_time: u64
+}
+
+/// Cast connection namespace CONNECT payload.
+pub fn connect() -> str { std.json.encode(Simple { kind: "CONNECT" }) }
+/// Cast connection namespace CLOSE payload.
+pub fn close() -> str { std.json.encode(Simple { kind: "CLOSE" }) }
+/// Cast heartbeat namespace PING payload.
+pub fn ping() -> str { std.json.encode(Simple { kind: "PING" }) }
+/// Cast heartbeat namespace PONG payload.
+pub fn pong() -> str { std.json.encode(Simple { kind: "PONG" }) }
+/// Requests receiver status. `request_id` correlates the response.
+pub fn receiver_status(request_id: u64) -> str {
+    std.json.encode(Request { kind: "GET_STATUS", request_id })
+}
+/// Launches a receiver application by its Cast application ID.
+pub fn launch(request_id: u64, app_id: str) -> str {
+    std.json.encode(Launch { kind: "LAUNCH", request_id, app_id: app_id.clone() })
+}
+/// Loads a buffered media URL. `content_type` is a MIME type.
+pub fn load(request_id: u64, content_id: str, content_type: str, autoplay: bool) -> str {
+    std.json.encode(Load {
+        kind: "LOAD", request_id,
+        media: Media { content_id: content_id.clone(), content_type: content_type.clone(), stream_type: "BUFFERED" },
+        autoplay,
+    })
+}
+/// Requests media status without requiring an active media session.
+pub fn media_status(request_id: u64) -> str {
+    std.json.encode(Request { kind: "GET_STATUS", request_id })
+}
+/// Sends PLAY for the given media session.
+pub fn play(request_id: u64, media_session_id: u64) -> str {
+    std.json.encode(MediaRequest { kind: "PLAY", request_id, media_session_id })
+}
+/// Sends PAUSE for the given media session.
+pub fn pause(request_id: u64, media_session_id: u64) -> str {
+    std.json.encode(MediaRequest { kind: "PAUSE", request_id, media_session_id })
+}
+/// Sends STOP for the given media session.
+pub fn stop(request_id: u64, media_session_id: u64) -> str {
+    std.json.encode(MediaRequest { kind: "STOP", request_id, media_session_id })
+}
+/// Seeks to a whole-number position in seconds in the given media session.
+pub fn seek(request_id: u64, media_session_id: u64, seconds: u64) -> str {
+    std.json.encode(Seek { kind: "SEEK", request_id, media_session_id, current_time: seconds })
+}
+
+test "connection and heartbeat messages" {
+    assert connect() == "{\"type\":\"CONNECT\"}"
+    assert close() == "{\"type\":\"CLOSE\"}"
+    assert ping() == "{\"type\":\"PING\"}"
+    assert pong() == "{\"type\":\"PONG\"}"
+}
+
+test "receiver requests and escaped app id" {
+    assert receiver_status(3) == "{\"type\":\"GET_STATUS\",\"requestId\":3}"
+    assert launch(5, "A\"B\\C") == "{\"type\":\"LAUNCH\",\"requestId\":5,\"appId\":\"A\\\"B\\\\C\"}"
+}
+
+test "load has the required media fields and escapes externally supplied URL" {
+    assert load(2, "http://host/a\"b", "video/mp4", false) == "{\"type\":\"LOAD\",\"requestId\":2,\"media\":{\"contentId\":\"http://host/a\\\"b\",\"contentType\":\"video/mp4\",\"streamType\":\"BUFFERED\"},\"autoplay\":false}"
+    assert load(0, "x", "video/mp4", true).contains("\"autoplay\":true")
+}
+
+test "media requests encode session and time" {
+    assert media_status(1) == "{\"type\":\"GET_STATUS\",\"requestId\":1}"
+    assert play(2, 8) == "{\"type\":\"PLAY\",\"requestId\":2,\"mediaSessionId\":8}"
+    assert pause(3, 8) == "{\"type\":\"PAUSE\",\"requestId\":3,\"mediaSessionId\":8}"
+    assert stop(4, 8) == "{\"type\":\"STOP\",\"requestId\":4,\"mediaSessionId\":8}"
+    assert seek(5, 8, 63) == "{\"type\":\"SEEK\",\"requestId\":5,\"mediaSessionId\":8,\"currentTime\":63}"
+}

@@ -1,0 +1,34 @@
+namespace chromecast.discovery
+
+/// Header fields from a standard DNS response; record bodies are not parsed.
+@derive(Copy)
+pub struct ResponseHeader {
+    /// All sixteen DNS flags as received, including truncation and response code.
+    pub flags: u16,
+    /// Number of DNS questions.
+    pub questions: u16,
+    /// Number of DNS answers.
+    pub answers: u16,
+    /// Number of DNS authority records.
+    pub authorities: u16,
+    /// Number of DNS additional records.
+    pub additionals: u16,
+}
+
+fn u16_be(packet: [u8], at: u64) -> u16 {
+    packet[at].to_u16() * 256 + packet[at + 1].to_u16()
+}
+
+/// Reads the fixed DNS response header, rejecting short packets, queries and
+/// nonstandard opcodes. Does not verify records, transaction IDs or trust.
+pub fn response_header(packet: [u8]) -> Option<ResponseHeader> {
+    if packet.len() < 12 { return .None }
+    if packet[2] < 128 || (packet[2] / 8) % 16 != 0 { return .None }
+    .Some(ResponseHeader {
+        flags: u16_be(packet, 2),
+        questions: u16_be(packet, 4),
+        answers: u16_be(packet, 6),
+        authorities: u16_be(packet, 8),
+        additionals: u16_be(packet, 10),
+    })
+}
