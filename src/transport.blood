@@ -1,0 +1,74 @@
+/// Sans-I/O quarantine policy. This is not a TLS provider or an authenticated connection.
+namespace chromecast.transport
+
+/// Policy failures. No variant certifies a peer's identity.
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidPeer, InvalidState, InvalidResponse, NotAuthenticated }
+
+/// The explicitly unauthenticated phase of a proposed connection.
+@derive(Copy, Eq, Show)
+pub enum Phase { Quarantined, ChallengeIssued, EvidenceParsed, Closed }
+
+/// An untrusted, parsed response and transcript. This is not an authentication
+/// certificate, a transport handle, or authority to send application data.
+pub struct Evidence {
+    pub response: chromecast.auth_response.Response,
+    pub transcript: Vec<u8>,
+}
+
+/// A one-shot, sans-I/O policy for preparing untrusted DeviceAuth evidence.
+///
+/// This does not open or retain a socket or prove that `peer_der` belongs to
+/// any connection. The caller must supply a fresh OS-random nonce and exact TLS
+/// peer DER. These inputs are copied and bound together for the entire attempt.
+/// No public operation can promote this object into an authenticated session.
+pub struct Quarantine {
+    priv nonce: [u8; 16],
+    priv peer_der: Vec<u8>,
+    priv phase: Phase,
+}
+
+/// Start a policy attempt with one caller-provided nonce and peer certificate.
+/// The nonce must be fresh and unpredictable; this function does not verify it.
+pub fn begin(nonce: [u8; 16], peer_der: [u8]) -> Quarantine fails { Error } {
+    if peer_der.len() == 0 || peer_der.len() > 1048560 { fail .InvalidPeer }
+    let peer = Vec.new<u8>()
+    peer.push_bytes(peer_der)
+    Quarantine { nonce: nonce, peer_der: move peer, phase: .Quarantined }
+}
+
+/// Return the current untrusted phase; none indicates authenticated identity.
+pub fn phase(q: Quarantine) -> Phase { q.phase }
+
+/// Build the sole allowed challenge once. The result is a DeviceAuth protobuf
+/// payload, not a TLS frame or permission to write arbitrary application data.
+pub fn challenge(mut q: Quarantine) -> Vec<u8> fails { Error } {
+    if q.phase != .Quarantined { q.phase = .Closed; fail .InvalidState }
+    q.phase = .ChallengeIssued
+    chromecast.device_auth.challenge(q.nonce)
+}
+
+/// Parse one response and construct its candidate signed transcript. On any
+/// malformed response or wrong phase this attempt closes permanently. A
+/// successful result is still entirely unverified and cannot unlock I/O.
+pub fn receive(mut q: Quarantine, payload: [u8]) -> Evidence fails { Error } {
+    if q.phase != .ChallengeIssued { q.phase = .Closed; fail .InvalidState }
+    let response = chromecast.auth_response.parse(payload, q.nonce) catch {
+        _ => { q.phase = .Closed; fail Error.InvalidResponse }
+    }
+    let transcript = chromecast.auth_response.transcript(q.nonce, q.peer_der.view_of()) catch {
+        _ => { q.phase = .Closed; fail Error.InvalidPeer }
+    }
+    q.phase = .EvidenceParsed
+    Evidence { response: move response, transcript: move transcript }
+}
+
+/// Refuse application I/O: there is no verified provider or promotion path.
+/// Callers must never substitute a successful parse for cryptographic proof.
+pub fn application_write(mut q: Quarantine, _bytes: [u8]) fails { Error } {
+    q.phase = .Closed
+    fail .NotAuthenticated
+}
+
+/// Invalidate an attempt; no connection resources are held by this policy.
+pub fn close(mut q: Quarantine) { q.phase = .Closed }

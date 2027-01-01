@@ -1,0 +1,82 @@
+namespace chromecast.transport
+
+// Independently encoded Open Screen DeviceAuth message; synthetic only.
+priv fn golden() -> [u8] {
+    b"\x12\x2a\x0a\x03SIG\x12\x04CERT\x1a\x02CA\x20\x01\x2a\x100123456789abcdef\x30\x01\x3a\x03CRL"
+}
+
+// A fake sink which writes only after the quarantine policy permits it.
+// This models a future provider and is not a real socket or a security proof.
+priv fn send_application(mut q: Quarantine, mut sink: Vec<u8>, bytes: [u8]) fails { Error } {
+    application_write(mut q, bytes)?
+    sink.push_bytes(bytes)
+}
+
+test "only a challenge is generated and response stays unverified" {
+    let q = begin(b"0123456789abcdef", b"TLS-DER")?
+    assert phase(q) is .Quarantined
+    let message = challenge(mut q)?
+    assert std.bytes.cmp(message.view_of(), chromecast.device_auth.challenge(b"0123456789abcdef").view_of()) is .Equal
+    assert phase(q) is .ChallengeIssued
+    let evidence = receive(mut q, golden())?
+    assert std.bytes.cmp(evidence.transcript.view_of(), b"0123456789abcdefTLS-DER") is .Equal
+    assert std.bytes.cmp(evidence.response.signature.view_of(), b"SIG") is .Equal
+    assert phase(q) is .EvidenceParsed
+    let sink = Vec.new<u8>()
+    let result = try send_application(mut q, mut sink, b"movie-url")
+    assert result is .Err(Error.NotAuthenticated)
+    assert sink.len() == 0
+    assert phase(q) is .Closed
+}
+
+test "application write before challenge is refused without emission" {
+    let q = begin(b"0123456789abcdef", b"TLS-DER")?
+    let sink = Vec.new<u8>()
+    let result = try send_application(mut q, mut sink, b"launch")
+    assert result is .Err(Error.NotAuthenticated)
+    assert sink.len() == 0
+    assert phase(q) is .Closed
+    let again = try challenge(mut q)
+    assert again is .Err(Error.InvalidState)
+}
+
+test "wrong nonce poisons attempt" {
+    let q = begin(b"1123456789abcdef", b"TLS-DER")?
+    let _c = challenge(mut q)?
+    let result = try receive(mut q, golden())
+    assert result is .Err(Error.InvalidResponse)
+    assert phase(q) is .Closed
+    let retry = try receive(mut q, golden())
+    assert retry is .Err(Error.InvalidState)
+}
+
+test "response before challenge and double challenge are closed" {
+    let q = begin(b"0123456789abcdef", b"TLS-DER")?
+    let result = try receive(mut q, golden())
+    assert result is .Err(Error.InvalidState)
+    assert phase(q) is .Closed
+    let q2 = begin(b"0123456789abcdef", b"TLS-DER")?
+    let _c = challenge(mut q2)?
+    let again = try challenge(mut q2)
+    assert again is .Err(Error.InvalidState)
+    assert phase(q2) is .Closed
+}
+
+test "different tls leaves bind different transcripts" {
+    let a = begin(b"0123456789abcdef", b"CERT-A")?
+    let b = begin(b"0123456789abcdef", b"CERT-B")?
+    let _ca = challenge(mut a)?
+    let _cb = challenge(mut b)?
+    let ea = receive(mut a, golden())?
+    let eb = receive(mut b, golden())?
+    assert std.bytes.cmp(ea.transcript.view_of(), eb.transcript.view_of()) != .Equal
+}
+
+test "invalid peer or cancellation cannot proceed" {
+    let bad = try begin(b"0123456789abcdef", b"")
+    assert bad is .Err(Error.InvalidPeer)
+    let q = begin(b"0123456789abcdef", b"TLS-DER")?
+    close(mut q)
+    let result = try challenge(mut q)
+    assert result is .Err(Error.InvalidState)
+}

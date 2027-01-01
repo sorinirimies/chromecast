@@ -4,6 +4,36 @@ fn incoming(source: str, ns: str, payload: str) -> chromecast.wire.CastMessage {
     chromecast.wire.CastMessage { source_id: source.clone(), destination_id: "sender-1", r#namespace: ns.clone(), payload: chromecast.wire.Payload.Utf8(payload.clone()) }
 }
 
+// Independent wire transcript: CastMessage fields from cast_channel.proto, with
+// four-byte big-endian size. No encoder under test produced the input bytes.
+test "framed receiver ping yields framed sender pong" {
+    let ping = b"\x00\x00\x00\x54\x08\x00\x12\x0areceiver-0\x1a\x08sender-1\x22\x27urn:x-cast:com.google.cast.tp.heartbeat\x28\x00\x32\x0f{\"type\":\"PING\"}"
+    let expected = b"\x00\x00\x00\x54\x08\x00\x12\x08sender-1\x1a\x0areceiver-0\x22\x27urn:x-cast:com.google.cast.tp.heartbeat\x28\x00\x32\x0f{\"type\":\"PONG\"}"
+    let s = new("sender-1", "CC1AD845", 100, 100, 4096)?
+    let _root = open(mut s, 0)?
+    let body = chromecast.wire.frame_decode(ping, 4096)?
+    let msg = chromecast.wire.decode(body, 4096)?
+    let result = receive(mut s, msg, 1)?
+    assert result.event is .None
+    assert result.outbound.len() == 1
+    let response = chromecast.wire.encode(result.outbound[0])
+    let frame = chromecast.wire.frame_encode(response.view_of(), 4096)?
+    assert std.bytes.cmp(frame.view_of(), expected) is .Equal
+}
+
+test "timeout boundary and fresh session after closure" {
+    let s = new("sender-1", "CC1AD845", 100, 10, 4096)?
+    let _root = open(mut s, std.u64.MAX - 15)?
+    let _request = receiver_status(mut s, std.u64.MAX - 12)?
+    assert tick(mut s, std.u64.MAX - 3)?.outbound.len() == 0
+    assert (try tick(mut s, std.u64.MAX - 2)) is .Err(.Timeout)
+    assert (try open(mut s, std.u64.MAX - 1)) is .Err(.Closed)
+    let fresh = new("sender-1", "CC1AD845", 100, 10, 4096)?
+    let _fresh_root = open(mut fresh, std.u64.MAX - 1)?
+    let retry = receiver_status(mut fresh, std.u64.MAX)?
+    match retry.payload { .Utf8(payload) => assert payload.contains("\"requestId\":1"), _ => assert false }
+}
+
 test "fake receiver routes launch and media with matched requests" {
     let s = new("sender-1", "CC1AD845", 5000, 10000, 65536)?
     let root = open(mut s, 100)?
@@ -74,6 +104,56 @@ test "receiver failure is correlated and permits recovery" {
     assert step.event is .Failure("LAUNCH_ERROR", .Some(1), .Some("APP_NOT_FOUND"))
     let retry = launch(mut s, 3)?
     match retry.payload { .Utf8(payload) => assert payload.contains("\"requestId\":2"), _ => assert false }
+}
+
+test "zero request id is unsolicited and must not clear an outstanding request" {
+    let s = new("sender-1", "CC1AD845", 1000, 1000, 4096)?
+    let _root = open(mut s, 0)?
+    let _request = receiver_status(mut s, 1)?
+    let unsolicited = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":0,\"status\":{}}")
+    assert receive(mut s, unsolicited, 2)?.event is .ReceiverStatus(.Some(0))
+    assert (try launch(mut s, 3)) is .Err(.Busy)
+    let reply = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":1,\"status\":{}}")
+    assert receive(mut s, reply, 4)?.event is .ReceiverStatus(.Some(1))
+    let _next = launch(mut s, 5)?
+}
+
+test "invalid player state is a recoverable correlated media failure" {
+    let s = new("sender-1", "CC1AD845", 1000, 1000, 4096)?
+    let _root = open(mut s, 0)?
+    let status = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"s\",\"transportId\":\"app\"}]}}")
+    let _selected = receive(mut s, status, 1)?
+    let _load = load(mut s, "http://host/movie.mp4", "video/mp4", true, 2)?
+    let loaded = incoming("app", media_namespace(), "{\"type\":\"MEDIA_STATUS\",\"requestId\":1,\"status\":[{\"mediaSessionId\":77,\"playerState\":\"PLAYING\"}]}")
+    let _ready = receive(mut s, loaded, 3)?
+    let _seek = control(mut s, .Seek(5), 4)?
+    let invalid = incoming("app", media_namespace(), "{\"type\":\"INVALID_PLAYER_STATE\",\"requestId\":2,\"reason\":\"INVALID_COMMAND\"}")
+    let step = receive(mut s, invalid, 5)?
+    assert step.event is .Failure("INVALID_PLAYER_STATE", .Some(2), .Some("INVALID_COMMAND"))
+    let retry = control(mut s, .Pause, 6)?
+    match retry.payload { .Utf8(payload) => assert payload.contains("\"requestId\":3"), _ => assert false }
+}
+
+test "app closure clears its in-flight request without reviving stale route" {
+    let s = new("sender-1", "CC1AD845", 1000, 1000, 4096)?
+    let _root = open(mut s, 0)?
+    let first = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"old-session\",\"transportId\":\"old-app\"}]}}")
+    let _opened = receive(mut s, first, 1)?
+    let _request = load(mut s, "http://host/movie.mp4", "video/mp4", true, 2)?
+    let closed = incoming("old-app", connection_namespace(), "{\"type\":\"CLOSE\"}")
+    assert receive(mut s, closed, 3)?.event is .AppClosed
+    let second = incoming("receiver-0", receiver_namespace(), "{\"type\":\"RECEIVER_STATUS\",\"requestId\":0,\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"new-session\",\"transportId\":\"new-app\"}]}}")
+    let opened = receive(mut s, second, 4)?
+    assert opened.outbound[0].destination_id == "new-app"
+    let request = load(mut s, "http://host/movie.mp4", "video/mp4", true, 5)?
+    assert request.destination_id == "new-app"
+    let stale = incoming("old-app", media_namespace(), "{\"type\":\"MEDIA_STATUS\",\"requestId\":1,\"status\":[]}")
+    assert (try receive(mut s, stale, 6)) is .Err(.InvalidMessage)
+    let current = incoming("new-app", media_namespace(), "{\"type\":\"MEDIA_STATUS\",\"requestId\":2,\"status\":[]}")
+    assert receive(mut s, current, 7)?.event is .MediaStatus(.Some(2), .None, .None)
+    let root_closed = incoming("receiver-0", connection_namespace(), "{\"type\":\"CLOSE\"}")
+    assert receive(mut s, root_closed, 8)?.event is .Closed
+    assert (try tick(mut s, 9)) is .Err(.Closed)
 }
 
 test "app close clears stale media and connection close emits both channels" {

@@ -1,10 +1,8 @@
 # Device authentication and transport design
 
-Status: **design and untrusted-message parsing only**. There is no authenticated
-Blood connection, no live playback and no security review. Do not send a movie
-URL or any other application data using these building blocks. The API in
-`chromecast.auth_response` does not verify a certificate or signature; a
-successfully parsed `Response` is still untrusted.
+Status: **sans-I/O quarantine policy and untrusted-message parsing only**. There is no authenticated Blood connection, no live playback and no security review. Do not send a movie URL or any other application data using these building blocks. Neither `chromecast.auth_response` nor `chromecast.transport` verifies a certificate or signature; parsed evidence is still untrusted.
+
+`chromecast.transport` models one provisional attempt: it copies the caller's nonce and peer DER, issues one DeviceAuth challenge, parses one response and binds the candidate transcript to those copied values. Wrong order and bad evidence close the model. Application writes are always refused, including after a successful parse. Fake-sink tests demonstrate the intended gating, not enforcement on a real socket. The caller supplies both inputs: this policy cannot prove nonce freshness, handshake completion, peer-DER provenance, socket closure, deadlines, or identity. No connection handle or production authenticated I/O is exposed. A future real provider must own the socket and enforce the policy itself; callers could otherwise bypass a sans-I/O model.
 
 ## Required connection invariant
 
@@ -49,6 +47,8 @@ transcript helper simply concatenates inputs; it is not a signature verifier.
 
 ## Upstream requirements
 
+The latest official release endpoint returned v0.0.30 on 2027-01-01. The smallest TLS-side addition needed is an opaque provisional client-handshake handle which preserves all TLS cryptographic checks, retains its socket identity, exposes the exact peer leaf DER, and permits only a narrowly restricted DeviceAuth exchange until verified promotion or terminal close. An externally callable boolean `verified` flag is not an adequate replacement. This TLS seam alone would not complete Cast: a separately reviewed Cast certificate-chain, signature, nonce, and signed-CRL verifier is also required.
+
 The Blood 0.0.30 TLS APIs examined during this work expose `Tls.open_client`
 with `ServerName` and `TrustStore` and an established `PeerInfo` that does not
 return the peer's leaf DER. Its ordinary client handshake performs conventional
@@ -90,7 +90,5 @@ Open Screen field numbers; test certificate and signature bytes are synthetic,
 not real credentials. Tests check bounded parsing, malformed messages, nonce and
 algorithm handling and transcript construction. They do not prove the schema,
 cryptography, device identity, TLS compatibility, replay resistance across
-connections, or playback. Linux x86-64 on locally installed Blood 0.0.29 is the
-currently exercised environment for this change; upstream/compiler 0.0.30 and
-real receivers require their own gates. Blood is pre-alpha and its own
+connections, or playback. On Linux x86-64 the full repository passed native and release tests on both locally installed Blood 0.0.29 and the SHA-256-verified official v0.0.30 binary. The quarantine tests also passed on the 0.0.29 VM. They exercise policy only: no TLS or network provider, independent security review or real receiver was tested. Blood is pre-alpha and its own
 ownership checks and cryptography are not a security audit.

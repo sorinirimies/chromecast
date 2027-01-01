@@ -89,7 +89,7 @@ pub fn parse(data: str, max_bytes: u64) -> Response fails { ResponseError } {
         let first = response.status[0]
         return .MediaStatus(value.request_id, .Some(first.media_session_id), first.player_state.clone())
     }
-    if value.kind == "INVALID_REQUEST" || value.kind == "LAUNCH_ERROR" || value.kind == "LOAD_FAILED" || value.kind == "LOAD_CANCELLED" {
+    if value.kind == "INVALID_REQUEST" || value.kind == "INVALID_PLAYER_STATE" || value.kind == "LAUNCH_ERROR" || value.kind == "LOAD_FAILED" || value.kind == "LOAD_CANCELLED" {
         return .Failure(move value.kind, value.request_id, move value.reason)
     }
     .Other(move value.kind, value.request_id)

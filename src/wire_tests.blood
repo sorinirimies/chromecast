@@ -25,6 +25,19 @@ test "protoc binary vector" {
     assert std.bytes.cmp(actual.view_of(), encoded) is .Equal
 }
 
+test "many unknown fields obey the byte limit" {
+    let body = Vec.new<u8>()
+    body.push_bytes(b"\x08\x00\x12\x01s\x1a\x01r\x22\x01n\x28\x00\x32\x01x")
+    let i: u64 = 0
+    while i < 5000 {
+        body.push_bytes(b"\x50\x01")
+        i = i + 1
+    }
+    let parsed = decode(body.view_of(), body.len())?
+    assert parsed.source_id == "s"
+    assert (try decode(body.view_of(), body.len() - 1)) is .Err(.TooLarge)
+}
+
 test "framing and bounds" {
     let f = frame_encode(b"abc", 3)?
     assert std.bytes.cmp(f.view_of(), b"\x00\x00\x00\x03abc") is .Equal
