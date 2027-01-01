@@ -58,10 +58,14 @@ pub fn resolve_devices(cache: Vec<CachedRecord>, now_ns: u64) -> Vec<DiscoveredD
                 for rr in cache {
                     if !record_live(rr, now_ns) || !compatible_scope(ptr.scope_id, rr.scope_id) || !same_name(rr.record.owner, service.target) { continue }
                     match rr.record.data {
-                        .A(bytes) => addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: 0 }),
+                        .A(bytes) => {
+                            if bytes.len() == 4 { addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: 0 }) }
+                        },
                         .Aaaa(bytes) => {
-                            let scope = if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { rr.scope_id } else { 0 }
-                            addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: scope })
+                            if bytes.len() == 16 {
+                                let scope = if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { rr.scope_id } else { 0 }
+                                addresses.push(DiscoveredAddress { bytes: bytes.clone(), scope_id: scope })
+                            }
                         },
                         _ => {},
                     }

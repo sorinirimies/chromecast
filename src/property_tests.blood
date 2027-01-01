@@ -1,0 +1,102 @@
+namespace chromecast.property
+
+// Independent fixed headers constrain framing separately from the encoder.
+fn check_frame(data: [u8]) {
+    let decoded = try chromecast.wire.frame_decode(data, 64)
+    match decoded {
+        .Ok(body) => {
+            assert data.len() >= 4
+            let declared = (data[0].to_u64() << 24) | (data[1].to_u64() << 16) | (data[2].to_u64() << 8) | data[3].to_u64()
+            assert declared == data.len() - 4
+            assert declared <= 64
+            assert std.bytes.cmp(body, data[4..]) is .Equal
+        }
+        .Err(_) => {},
+    }
+}
+
+fn check_response(data: str) {
+    if data.len() > 0 {
+        assert (try chromecast.responses.parse(data, data.len() - 1)) is .Err(.TooLarge)
+    }
+    let parsed = try chromecast.responses.parse(data, 256)
+    if data == "{\"type\":\"PING\"}" { assert parsed is .Ok(.Ping) }
+    if data == "{\"type\":\"PONG\"}" { assert parsed is .Ok(.Pong) }
+}
+
+test "property seeded frame and message bounds" (seed: u64) {
+    let data = Vec.new<u8>()
+    let count = seed % 65
+    let i: u64 = 0
+    while i < count {
+        data.push(((seed ^ (i * 73)) & 255).to_u8())
+        i = i + 1
+    }
+    let frame = chromecast.wire.frame_encode(data.view_of(), 64)?
+    check_frame(frame.view_of())
+    assert std.bytes.cmp(chromecast.wire.frame_decode(frame.view_of(), 64)?, data.view_of()) is .Equal
+    if count > 0 { assert (try chromecast.wire.frame_decode(frame.view_of(), count - 1)) is .Err(.TooLarge) }
+    let _message = try chromecast.wire.decode(data.view_of(), 64)
+    if count > 0 { assert (try chromecast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
+}
+
+test "property seeded response prefixes" (seed: u64) {
+    let fixtures = ["{\"type\":\"PING\"}", "{\"type\":\"PONG\"}", "{\"type\":\"MEDIA_STATUS\",\"requestId\":7,\"status\":[]}", "{\"type\":\"RECEIVER_STATUS\",\"status\":{}}"]
+    let text = fixtures[seed % 4]
+    let end = (seed / 4) % (text.len() + 1)
+    check_response(text[0..end])
+    check_response(text)
+}
+
+test "property tape arbitrary frames and response prefixes" (seed: u64, mut t: std.Tape) {
+    let _seed = seed
+    let data = Vec.new<u8>()
+    let count = t.pick(65)
+    let i: u64 = 0
+    while i < count {
+        data.push(t.pick(256).to_u8())
+        i = i + 1
+    }
+    check_frame(data.view_of())
+    let _message = try chromecast.wire.decode(data.view_of(), 64)
+    if count > 0 { assert (try chromecast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
+    let fixtures = ["{\"type\":\"PING\"}", "{\"type\":\"PONG\"}", "{\"type\":\"MEDIA_STATUS\",\"requestId\":7,\"status\":[]}", "{\"type\":\"RECEIVER_STATUS\",\"status\":{}}"]
+    let text = fixtures[t.pick(4)]
+    check_response(text[0..t.pick(text.len() + 1)])
+    let ascii = Vec.new<u8>()
+    let alphabet = b"{}[]:\",0123456789truefalsenulltypePING "
+    let length = t.pick(129)
+    let j: u64 = 0
+    while j < length {
+        ascii.push(alphabet[t.pick(alphabet.len())])
+        j = j + 1
+    }
+    let json = std.text.from_utf8_slice(ascii.view_of())?
+    check_response(json)
+}
+
+test "property tape session heartbeat routing" (seed: u64, mut t: std.Tape) {
+    let _seed = seed
+    let sender = if t.pick(2) == 0 { "receiver-0" } else { "wrong" }
+    let dest = if t.pick(2) == 0 { "sender-1" } else { "wrong" }
+    let route = if t.pick(2) == 0 { chromecast.session.heartbeat_namespace() } else { "wrong" }
+    let state = chromecast.session.new("sender-1", "CC1AD845", 100, 100, 1024)?
+    let _root = chromecast.session.open(mut state, 0)?
+    let input = chromecast.wire.CastMessage {
+        source_id: sender.clone(), destination_id: dest.clone(), r#namespace: route.clone(),
+        payload: chromecast.wire.Payload.Utf8("{\"type\":\"PING\"}"),
+    }
+    let result = try chromecast.session.receive(mut state, input, 1)
+    if sender == "receiver-0" && dest == "sender-1" && route == chromecast.session.heartbeat_namespace() {
+        match result {
+            .Ok(step) => {
+                assert step.outbound.len() == 1
+                assert step.outbound[0].destination_id == "receiver-0"
+                match step.outbound[0].payload { .Utf8(payload) => assert payload == "{\"type\":\"PONG\"}", _ => assert false }
+            }
+            .Err(_) => assert false,
+        }
+    } else {
+        assert result is .Err(.InvalidMessage)
+    }
+}

@@ -12,7 +12,7 @@ Native Blood building blocks for a Google Cast sender. **Not a working Chromecas
 | `chromecast.device_auth`, `chromecast.auth_response` | Nonce challenge encoding, bounded response parsing, and construction of the signed transcript. **No signature, chain, or CRL verification.** |
 | `chromecast.transport` | A transport-independent quarantine policy model. Binds one challenge and response to copied inputs, rejects invalid message ordering, and never permits application writes. **No socket ownership, TLS provider, or trusted promotion.** |
 
-Discovery results are untrusted. Do not send a media URL or other application data on a connection until the receiver identity is verified. Blood 0.0.30’s public TLS API requires normal hostname/root verification and does not expose the peer’s exact certificate DER; Cast DeviceAuth needs that DER and a quarantined handshake before application I/O. The pure Blood provider is TLS 1.3 only and unaudited. See [transport design](docs/transport-design.md) for the missing interfaces and validation requirements. No alternate insecure mode or native-language shim is provided.
+Discovery results are untrusted. Do not send a media URL or other application data on a connection until the receiver identity is verified. Blood 0.0.30’s public TLS API requires normal hostname/root verification and does not expose the peer’s exact certificate DER; Cast DeviceAuth needs that DER and a quarantined handshake before application I/O. The pure Blood provider is TLS 1.3 only and unaudited. See [transport design](docs/transport-design.md) and the [upstream TLS investigation](docs/upstream-tls.md). Blood dev exposes peer certificates, but its ordinary connection can send application bytes before Cast proof verification; this is not a quarantined or authenticated transport. No alternate insecure mode or native-language shim is provided.
 
 ## Development
 
@@ -24,7 +24,9 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --release
 blood lint
 ```
 
-Linux x86-64: 72 tests passed in both native and release mode on Blood 0.0.29. Tests cover synthetic protocol frames and local IPv4/IPv6 UDP sockets, not real receivers. Run host-network tests with the native engine; the VM does not provide their required host services. The manifest grants Net and Clock to tests only. The package has no native dependencies and no entry point or FFI exports. A consumer of the earlier library revision compiled and ran on Blood 0.0.30; a checksum-verified 0.0.30 compiler also passed the 71-test snapshot before the final regression was added. Verify the latest official release before provisioning CI rather than changing the workstation toolchain silently.
+See [property and fuzz testing](docs/property-testing.md) for seed sweeps, VM tape campaigns and failure replay.
+
+Linux x86-64: 82 tests passed in both native and release mode on Blood 0.0.29. Tests cover synthetic protocol frames and local IPv4/IPv6 UDP sockets, not real receivers. Run host-network tests with the native engine; the VM does not provide their required host services. The manifest grants Net and Clock to tests only. The package has no native dependencies and no entry point or FFI exports. A consumer of the earlier library revision compiled and ran on Blood 0.0.30; a checksum-verified 0.0.30 compiler also passed the 71-test snapshot before the final regression was added. Verify the latest official release before provisioning CI rather than changing the workstation toolchain silently.
 
 ## Next steps
 

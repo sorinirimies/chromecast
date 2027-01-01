@@ -16,6 +16,28 @@ test "receiver assembled from PTR SRV TXT and addresses with TTL" {
     assert resolve_devices(cache, 10000000100).len() == 0
 }
 
+test "resolver ignores malformed public address records without trapping" {
+    let records = decode_records(sample())?
+    records[4].data = RecordData.Aaaa(Vec.new<u8>())
+    let observation = Observation { source: .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 5353 }, received_at_ns: 100, records: move records }
+    let cache = Vec.new<CachedRecord>()
+    merge_observation(mut cache, observation)?
+    let devices = resolve_devices(cache, 101)
+    assert devices.len() == 1
+    assert devices[0].addresses.len() == 1
+    assert devices[0].addresses[0].bytes.len() == 4
+
+    // Public callers can construct malformed IPv4 records too. Neither kind
+    // should escape validation or produce a receiver with no usable address.
+    let bad = decode_records(sample())?
+    bad[3].data = RecordData.A([127u8, 0].to_vec())
+    bad[4].data = RecordData.Aaaa([0xfeu8].to_vec())
+    let second = Observation { source: .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 5353 }, received_at_ns: 100, records: move bad }
+    let isolated = Vec.new<CachedRecord>()
+    merge_observation(mut isolated, second)?
+    assert resolve_devices(isolated, 101).len() == 0
+}
+
 test "receiver records from separate packets merge independently of order" {
     let records = decode_records(sample())?
     let cache = Vec.new<CachedRecord>()
