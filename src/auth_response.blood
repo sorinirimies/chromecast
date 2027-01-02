@@ -1,5 +1,5 @@
 /// Bounded DeviceAuth response parsing; parsing is not authentication.
-namespace chromecast.auth_response
+namespace humbra_cast.auth_response
 
 /// A malformed, excessive, unsupported, or inconsistent response.
 @derive(Copy, Eq, Show)

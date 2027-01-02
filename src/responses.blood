@@ -1,4 +1,4 @@
-namespace chromecast.responses
+namespace humbra_cast.responses
 
 /// Parsing failures for untrusted Cast JSON.
 @derive(Copy, Eq, Show)

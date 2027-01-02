@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// A malformed or resource-exhausting DNS response.
 @derive(Copy, Eq, Show)

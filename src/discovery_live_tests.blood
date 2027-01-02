@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 // Real host sockets on loopback only; no external network is contacted.
 test "loopback datagram collection decodes one response and honors packet limit" {

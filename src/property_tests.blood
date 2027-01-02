@@ -1,8 +1,8 @@
-namespace chromecast.property
+namespace humbra_cast.property
 
 // Independent fixed headers constrain framing separately from the encoder.
 fn check_frame(data: [u8]) {
-    let decoded = try chromecast.wire.frame_decode(data, 64)
+    let decoded = try humbra_cast.wire.frame_decode(data, 64)
     match decoded {
         .Ok(body) => {
             assert data.len() >= 4
@@ -17,9 +17,9 @@ fn check_frame(data: [u8]) {
 
 fn check_response(data: str) {
     if data.len() > 0 {
-        assert (try chromecast.responses.parse(data, data.len() - 1)) is .Err(.TooLarge)
+        assert (try humbra_cast.responses.parse(data, data.len() - 1)) is .Err(.TooLarge)
     }
-    let parsed = try chromecast.responses.parse(data, 256)
+    let parsed = try humbra_cast.responses.parse(data, 256)
     if data == "{\"type\":\"PING\"}" { assert parsed is .Ok(.Ping) }
     if data == "{\"type\":\"PONG\"}" { assert parsed is .Ok(.Pong) }
 }
@@ -32,12 +32,12 @@ test "property seeded frame and message bounds" (seed: u64) {
         data.push(((seed ^ (i * 73)) & 255).to_u8())
         i = i + 1
     }
-    let frame = chromecast.wire.frame_encode(data.view_of(), 64)?
+    let frame = humbra_cast.wire.frame_encode(data.view_of(), 64)?
     check_frame(frame.view_of())
-    assert std.bytes.cmp(chromecast.wire.frame_decode(frame.view_of(), 64)?, data.view_of()) is .Equal
-    if count > 0 { assert (try chromecast.wire.frame_decode(frame.view_of(), count - 1)) is .Err(.TooLarge) }
-    let _message = try chromecast.wire.decode(data.view_of(), 64)
-    if count > 0 { assert (try chromecast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
+    assert std.bytes.cmp(humbra_cast.wire.frame_decode(frame.view_of(), 64)?, data.view_of()) is .Equal
+    if count > 0 { assert (try humbra_cast.wire.frame_decode(frame.view_of(), count - 1)) is .Err(.TooLarge) }
+    let _message = try humbra_cast.wire.decode(data.view_of(), 64)
+    if count > 0 { assert (try humbra_cast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
 }
 
 test "property seeded response prefixes" (seed: u64) {
@@ -58,8 +58,8 @@ test "property tape arbitrary frames and response prefixes" (seed: u64, mut t: s
         i = i + 1
     }
     check_frame(data.view_of())
-    let _message = try chromecast.wire.decode(data.view_of(), 64)
-    if count > 0 { assert (try chromecast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
+    let _message = try humbra_cast.wire.decode(data.view_of(), 64)
+    if count > 0 { assert (try humbra_cast.wire.decode(data.view_of(), count - 1)) is .Err(.TooLarge) }
     let fixtures = ["{\"type\":\"PING\"}", "{\"type\":\"PONG\"}", "{\"type\":\"MEDIA_STATUS\",\"requestId\":7,\"status\":[]}", "{\"type\":\"RECEIVER_STATUS\",\"status\":{}}"]
     let text = fixtures[t.pick(4)]
     check_response(text[0..t.pick(text.len() + 1)])
@@ -79,15 +79,15 @@ test "property tape session heartbeat routing" (seed: u64, mut t: std.Tape) {
     let _seed = seed
     let sender = if t.pick(2) == 0 { "receiver-0" } else { "wrong" }
     let dest = if t.pick(2) == 0 { "sender-1" } else { "wrong" }
-    let route = if t.pick(2) == 0 { chromecast.session.heartbeat_namespace() } else { "wrong" }
-    let state = chromecast.session.new("sender-1", "CC1AD845", 100, 100, 1024)?
-    let _root = chromecast.session.open(mut state, 0)?
-    let input = chromecast.wire.CastMessage {
+    let route = if t.pick(2) == 0 { humbra_cast.session.heartbeat_namespace() } else { "wrong" }
+    let state = humbra_cast.session.new("sender-1", "CC1AD845", 100, 100, 1024)?
+    let _root = humbra_cast.session.open(mut state, 0)?
+    let input = humbra_cast.wire.CastMessage {
         source_id: sender.clone(), destination_id: dest.clone(), r#namespace: route.clone(),
-        payload: chromecast.wire.Payload.Utf8("{\"type\":\"PING\"}"),
+        payload: humbra_cast.wire.Payload.Utf8("{\"type\":\"PING\"}"),
     }
-    let result = try chromecast.session.receive(mut state, input, 1)
-    if sender == "receiver-0" && dest == "sender-1" && route == chromecast.session.heartbeat_namespace() {
+    let result = try humbra_cast.session.receive(mut state, input, 1)
+    if sender == "receiver-0" && dest == "sender-1" && route == humbra_cast.session.heartbeat_namespace() {
         match result {
             .Ok(step) => {
                 assert step.outbound.len() == 1

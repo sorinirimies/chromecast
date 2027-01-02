@@ -1,4 +1,4 @@
-namespace chromecast.messages
+namespace humbra_cast.messages
 
 // JSON payloads only. The caller routes these on the appropriate Cast namespace.
 // Media fields follow Google's Web Receiver message reference:

@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 test "dns response header decodes counts and flags" {
     let packet: Vec<u8> = [0u8, 0, 0x84, 0, 0, 1, 0, 2, 0, 3, 0, 4].to_vec()

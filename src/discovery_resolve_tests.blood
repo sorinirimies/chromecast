@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 test "receiver assembled from PTR SRV TXT and addresses with TTL" {
     let records = decode_records(sample())?

@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 // Host IPv6 loopback is a real datagram socket; no multicast or external network.
 @target(os: "linux")

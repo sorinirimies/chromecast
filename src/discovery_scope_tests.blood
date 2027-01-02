@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 test "stale goodbye cannot remove newer address or another rrset member" {
     let cache = Vec.new<CachedRecord>()

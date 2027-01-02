@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// Builds the multicast DNS PTR query for Google Cast receivers.
 ///

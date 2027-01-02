@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// Header fields from a standard DNS response; record bodies are not parsed.
 @derive(Copy)

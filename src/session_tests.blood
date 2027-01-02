@@ -1,7 +1,7 @@
-namespace chromecast.session
+namespace humbra_cast.session
 
-fn incoming(source: str, ns: str, payload: str) -> chromecast.wire.CastMessage {
-    chromecast.wire.CastMessage { source_id: source.clone(), destination_id: "sender-1", r#namespace: ns.clone(), payload: chromecast.wire.Payload.Utf8(payload.clone()) }
+fn incoming(source: str, ns: str, payload: str) -> humbra_cast.wire.CastMessage {
+    humbra_cast.wire.CastMessage { source_id: source.clone(), destination_id: "sender-1", r#namespace: ns.clone(), payload: humbra_cast.wire.Payload.Utf8(payload.clone()) }
 }
 
 // Independent wire transcript: CastMessage fields from cast_channel.proto, with
@@ -11,13 +11,13 @@ test "framed receiver ping yields framed sender pong" {
     let expected = b"\x00\x00\x00\x54\x08\x00\x12\x08sender-1\x1a\x0areceiver-0\x22\x27urn:x-cast:com.google.cast.tp.heartbeat\x28\x00\x32\x0f{\"type\":\"PONG\"}"
     let s = new("sender-1", "CC1AD845", 100, 100, 4096)?
     let _root = open(mut s, 0)?
-    let body = chromecast.wire.frame_decode(ping, 4096)?
-    let msg = chromecast.wire.decode(body, 4096)?
+    let body = humbra_cast.wire.frame_decode(ping, 4096)?
+    let msg = humbra_cast.wire.decode(body, 4096)?
     let result = receive(mut s, msg, 1)?
     assert result.event is .None
     assert result.outbound.len() == 1
-    let response = chromecast.wire.encode(result.outbound[0])
-    let frame = chromecast.wire.frame_encode(response.view_of(), 4096)?
+    let response = humbra_cast.wire.encode(result.outbound[0])
+    let frame = humbra_cast.wire.frame_encode(response.view_of(), 4096)?
     assert std.bytes.cmp(frame.view_of(), expected) is .Equal
 }
 

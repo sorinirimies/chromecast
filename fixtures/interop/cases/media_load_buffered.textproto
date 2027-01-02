@@ -1,0 +1,4 @@
+source_id: "sender-0"
+destination_id: "web-5"
+namespace: "urn:x-cast:com.google.cast.media"
+payload_utf8: "{\"type\":\"LOAD\",\"requestId\":7,\"media\":{\"contentId\":\"http://example.invalid/movie.mp4\",\"contentType\":\"video/mp4\",\"streamType\":\"BUFFERED\"},\"currentTime\":0,\"autoplay\":true}"

@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// An address advertised for a discovered receiver, in network byte order.
 /// `scope_id == 0` means no IPv6 interface scope is known; link-local IPv6

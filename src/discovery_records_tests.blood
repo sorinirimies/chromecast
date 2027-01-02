@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 // One compressed PTR plus SRV/TXT/A/AAAA additional records, assembled from
 // explicit DNS wire bytes rather than the parser's own output.

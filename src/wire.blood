@@ -1,4 +1,4 @@
-namespace chromecast.wire
+namespace humbra_cast.wire
 
 /// Errors from untrusted Cast framing or protobuf data.
 @derive(Copy, Eq, Show)
@@ -151,12 +151,14 @@ pub fn decode(data: [u8], max_bytes: u64) -> CastMessage fails { WireError } {
             skip(data, mut at, wire, field, 0)?
         }
     }
-    let .Some(v) = version else { fail .Malformed }
+    // proto2 treats an absent optional field as its default; Cast senders normally
+    // write both explicitly, and this decoder must accept either form.
+    let v = version ?? 0
     if v != 0 { fail .Unsupported }
     let .Some(s) = move source else { fail .Malformed }
     let .Some(d) = move destination else { fail .Malformed }
     let .Some(n) = move r#namespace else { fail .Malformed }
-    let .Some(k) = kind else { fail .Malformed }
+    let k = kind ?? 0
     let p = if k == 0 {
         if binary is .Some(_) { fail .Malformed }
         let .Some(u) = move utf8 else { fail .Malformed }

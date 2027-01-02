@@ -1,4 +1,4 @@
-namespace chromecast.wire
+namespace humbra_cast.wire
 
 // Independently encoded with protoc, using the Open Screen CastMessage field schema.
 test "protoc utf8 vector" {

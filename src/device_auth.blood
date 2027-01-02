@@ -1,4 +1,4 @@
-namespace chromecast.device_auth
+namespace humbra_cast.device_auth
 
 /// The `urn:x-cast:com.google.cast.tp.deviceauth` namespace.
 pub const NAMESPACE: str = "urn:x-cast:com.google.cast.tp.deviceauth"

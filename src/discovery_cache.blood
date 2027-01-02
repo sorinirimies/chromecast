@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// One cached DNS-SD record and the monotonic instant at which it was received.
 /// `scope_id` is the sender IPv6 interface scope when known, or zero. IPv4

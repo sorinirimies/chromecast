@@ -1,0 +1,5 @@
+source_id: "sender-0"
+destination_id: "receiver-0"
+namespace: "urn:x-cast:com.google.cast.tp.deviceauth"
+payload_type: BINARY
+payload_binary: "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"

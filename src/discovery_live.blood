@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 /// A received packet's records and their unauthenticated source endpoint.
 /// `received_at_ns` is from the caller's monotonic clock, not wall time.

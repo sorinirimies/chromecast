@@ -1,4 +1,4 @@
-namespace chromecast.transport
+namespace humbra_cast.transport
 
 // Independently encoded Open Screen DeviceAuth message; synthetic only.
 priv fn golden() -> [u8] {
@@ -16,7 +16,7 @@ test "only a challenge is generated and response stays unverified" {
     let q = begin(b"0123456789abcdef", b"TLS-DER")?
     assert phase(q) is .Quarantined
     let message = challenge(mut q)?
-    assert std.bytes.cmp(message.view_of(), chromecast.device_auth.challenge(b"0123456789abcdef").view_of()) is .Equal
+    assert std.bytes.cmp(message.view_of(), humbra_cast.device_auth.challenge(b"0123456789abcdef").view_of()) is .Equal
     assert phase(q) is .ChallengeIssued
     let evidence = receive(mut q, golden())?
     assert std.bytes.cmp(evidence.transcript.view_of(), b"0123456789abcdefTLS-DER") is .Equal

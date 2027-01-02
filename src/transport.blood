@@ -1,5 +1,5 @@
 /// Sans-I/O quarantine policy. This is not a TLS provider or an authenticated connection.
-namespace chromecast.transport
+namespace humbra_cast.transport
 
 /// Policy failures. No variant certifies a peer's identity.
 @derive(Copy, Eq, Show)
@@ -12,7 +12,7 @@ pub enum Phase { Quarantined, ChallengeIssued, EvidenceParsed, Closed }
 /// An untrusted, parsed response and transcript. This is not an authentication
 /// certificate, a transport handle, or authority to send application data.
 pub struct Evidence {
-    pub response: chromecast.auth_response.Response,
+    pub response: humbra_cast.auth_response.Response,
     pub transcript: Vec<u8>,
 }
 
@@ -45,7 +45,7 @@ pub fn phase(q: Quarantine) -> Phase { q.phase }
 pub fn challenge(mut q: Quarantine) -> Vec<u8> fails { Error } {
     if q.phase != .Quarantined { q.phase = .Closed; fail .InvalidState }
     q.phase = .ChallengeIssued
-    chromecast.device_auth.challenge(q.nonce)
+    humbra_cast.device_auth.challenge(q.nonce)
 }
 
 /// Parse one response and construct its candidate signed transcript. On any
@@ -53,10 +53,10 @@ pub fn challenge(mut q: Quarantine) -> Vec<u8> fails { Error } {
 /// successful result is still entirely unverified and cannot unlock I/O.
 pub fn receive(mut q: Quarantine, payload: [u8]) -> Evidence fails { Error } {
     if q.phase != .ChallengeIssued { q.phase = .Closed; fail .InvalidState }
-    let response = chromecast.auth_response.parse(payload, q.nonce) catch {
+    let response = humbra_cast.auth_response.parse(payload, q.nonce) catch {
         _ => { q.phase = .Closed; fail Error.InvalidResponse }
     }
-    let transcript = chromecast.auth_response.transcript(q.nonce, q.peer_der.view_of()) catch {
+    let transcript = humbra_cast.auth_response.transcript(q.nonce, q.peer_der.view_of()) catch {
         _ => { q.phase = .Closed; fail Error.InvalidPeer }
     }
     q.phase = .EvidenceParsed

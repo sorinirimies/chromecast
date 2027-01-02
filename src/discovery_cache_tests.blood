@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 priv fn a_record(value: u8, ttl: u32, flush: bool) -> Record {
     Record {

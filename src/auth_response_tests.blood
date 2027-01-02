@@ -1,4 +1,4 @@
-namespace chromecast.auth_response
+namespace humbra_cast.auth_response
 
 // Independently encoded with protoc 36.2 using the Open Screen field numbers.
 priv fn golden() -> [u8] {

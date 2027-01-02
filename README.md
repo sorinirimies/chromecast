@@ -1,37 +1,49 @@
-# Humbra Cast
+# humbra-cast
 
-Cast sender libraries for the Humbra media platform. The repository was formerly named `humbra_cast`; the existing Blood package and namespace retain that name for source compatibility. A standalone Rust library and shared interoperability fixtures are in development.
+Cast v2 sender implementations from the Humbra project: a **native Blood** library and a **Rust** crate. Both discover Google Cast receivers, authenticate the receiver with the Open Screen device proof bound to the live TLS connection, and control playback over bounded connections. **No receiver has been verified end to end with either implementation yet.**
 
-Native Blood building blocks for a Google Cast sender. **Not a working Humbra Cast player or a full Google Cast SDK implementation.** No receiver has been authenticated or played media with this library.
+| Path | Language | State |
+| --- | --- | --- |
+| `lib.blood`, `src/*.blood` | Blood | Bounded Cast v2 wire codec, DNS discovery and sender state, device-auth challenge/response parsing and a fail-closed quarantine model. Authenticated transport is **blocked** on upstream TLS capabilities; see [`docs/transport-design.md`](docs/transport-design.md) and [`docs/upstream-tls.md`](docs/upstream-tls.md). |
+| `rust/` | Rust | Complete sender used by Humbra: mDNS discovery, TLS with an authenticated device proof (trusted Cast roots, exact SPKI revocation, audio-only policy, Gen 2 expiry grace), serialized request/response, heartbeats, buffered and live loads, seek, bounded I/O and timeouts. |
 
-## Implemented
+The Rust crate is what Humbra's desktop and terminal apps ship today. The Blood library is the native implementation being completed; it becomes usable when upstream Blood exposes a connection whose exact peer certificate can be verified before any application byte is sent.
 
-| Module | What it does |
-| --- | --- |
-| `humbra_cast.discovery*` | Bounded mDNS DNS parsing and TTL-aware resolution of PTR, SRV, TXT, A and AAAA records. Live IPv4/IPv6 QU queries collect unicast replies; explicit IPv4 source or caller-selected IPv6 scope is supported. Multicast-only announcements and automatic IPv6 interface selection are not supported. |
-| `humbra_cast.wire` | Bounded Cast v2.0 protobuf and length-prefix framing for UTF-8 and binary payloads. Newer protocol versions and chunking are unsupported. |
-| `humbra_cast.messages`, `humbra_cast.responses`, `humbra_cast.session` | Transport-independent sender state machine for routing, heartbeat, timeouts, launch, status, volume/mute and buffered media load/play/pause/stop/seek. Caller supplies a monotonic clock and handles all authenticated I/O; one application request may be pending at a time. |
-| `humbra_cast.device_auth`, `humbra_cast.auth_response` | Nonce challenge encoding, bounded response parsing, and construction of the signed transcript. **No signature, chain, or CRL verification.** |
-| `humbra_cast.transport` | A transport-independent quarantine policy model. Binds one challenge and response to copied inputs, rejects invalid message ordering, and never permits application writes. **No socket ownership, TLS provider, or trusted promotion.** |
-
-Discovery results are untrusted. Do not send a media URL or other application data on a connection until the receiver identity is verified. Blood 0.0.30’s public TLS API requires normal hostname/root verification and does not expose the peer’s exact certificate DER; Cast DeviceAuth needs that DER and a quarantined handshake before application I/O. The pure Blood provider is TLS 1.3 only and unaudited. See [transport design](docs/transport-design.md) and the [upstream TLS investigation](docs/upstream-tls.md). Blood dev exposes peer certificates, but its ordinary connection can send application bytes before Cast proof verification; this is not a quarantined or authenticated transport. No alternate insecure mode or native-language shim is provided.
-
-## Development
+## Rust crate
 
 ```text
-blood --version
+cd rust
+cargo test --lib          # 27 tests, 1 manual LAN discovery test ignored
+cargo clippy --all-targets -- -D warnings
+cargo doc --no-deps
+```
+
+Humbra consumes it as a path dependency with a version, so publishing Humbra requires publishing this crate first:
+
+```toml
+humbra-cast = { path = "../../../humbra-cast/rust", version = "0.1.0" }
+```
+
+`Device`, `Session`, `MediaStreamType`, `discover` and `is_recoverable` are the public surface. A session refuses to send `CONNECT`, `LAUNCH` or a media URL before the receiver proof verifies; there is no unauthenticated mode.
+
+## Blood library
+
+```text
 blood check
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
 BLOOD_NO_VERDICT_CACHE=1 blood test --release
 blood lint
+nu scripts/tests/test_properties.nu
 ```
 
-See [property and fuzz testing](docs/property-testing.md) for seed sweeps, VM tape campaigns and failure replay.
+See [`docs/property-testing.md`](docs/property-testing.md) for the seeded and VM tape lanes and how to replay a reduced failure. Discovery results are untrusted. Requiring a nonce echo, SHA-256 and a current signed CRL is a deliberate fail-closed policy, not a reason to add an insecure fallback.
 
-Linux x86-64: 82 tests passed in both native and release mode on Blood 0.0.29. Tests cover synthetic protocol frames and local IPv4/IPv6 UDP sockets, not real receivers. Run host-network tests with the native engine; the VM does not provide their required host services. The manifest grants Net and Clock to tests only. The package has no native dependencies and no entry point or FFI exports. A consumer of the earlier library revision compiled and ran on Blood 0.0.30; a checksum-verified 0.0.30 compiler also passed the 71-test snapshot before the final regression was added. Verify the latest official release before provisioning CI rather than changing the workstation toolchain silently.
+Blood is pre-alpha; its upstream warns about ownership-checker gaps and unaudited cryptography/TLS. Do not treat compilation as a security review.
 
-## Next steps
+## Shared fixtures
 
-1. Establish the TLS capabilities and Cast certificate, signature and CRL verification described in the transport design. Fail closed; do not deliver application frames before authentication.
-2. Verify live discovery, authenticated connection, heartbeats, and media controls on documented physical receiver models.
-3. Independently review interoperability and security before public release. [Blood Bank](https://bloodbank.console.so/about.html) discovers libraries from public GitHub repositories with the `blood-lang` topic, a root `package.blood` with no `entry`, and a leading `///` description. A SemVer Git tag allows users to pin their install. No public repository, topic or tag has been created. Humbra Cast is a Google trademark; choose a distinct public name before release.
+`rust/fixtures/cast_auth/` holds the Cast, Eureka and CRL root certificates with their provenance and Open Screen licence. Keep the Blood and Rust test vectors in step when either implementation changes.
+
+## Publishing
+
+Blood Bank indexes public GitHub repositories with the `blood-lang` topic and a root `package.blood`. Chromecast is a Google trademark: choose a distinct public name before any public release. No tag or release has been created.

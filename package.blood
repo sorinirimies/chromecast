@@ -1,5 +1,5 @@
 Package {
-    name: "chromecast"
+    name: "humbra_cast"
     version: "0.1.0"
     caps: []
     test_caps: [.Net, .Clock]

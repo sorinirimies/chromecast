@@ -1,0 +1,29 @@
+// Neutral, minimal schema for the shared interop fixtures.
+//
+// Field numbers and wire types match the CastMessage message in Open Screen's
+// cast_channel.proto. This file only describes the subset the fixtures use and
+// is not an official Google schema; keep it in step with
+// docs/interop.md when a fixture adds a field.
+
+syntax = "proto2";
+
+package cast_channel;
+
+enum CastMessageProtocolVersion {
+  CASTV2_1_0 = 0;
+}
+
+enum CastMessagePayloadType {
+  STRING = 0;
+  BINARY = 1;
+}
+
+message CastMessage {
+  optional CastMessageProtocolVersion protocol_version = 1;
+  optional string source_id = 2;
+  optional string destination_id = 3;
+  optional string namespace = 4;
+  optional CastMessagePayloadType payload_type = 5;
+  optional string payload_utf8 = 6;
+  optional bytes payload_binary = 7;
+}

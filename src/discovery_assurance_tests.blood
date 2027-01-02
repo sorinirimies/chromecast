@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 // Hand-transcribed DNS response: one question and two answers. The second
 // owner uses a compression pointer to the first, independent of the decoder.

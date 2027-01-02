@@ -1,4 +1,4 @@
-namespace chromecast.device_auth
+namespace humbra_cast.device_auth
 
 // Explicit byte vector follows Open Screen's proto2 schema; no verifier is implied.
 test "challenge carries a 16-byte nonce with explicit signature and hash algorithms" {

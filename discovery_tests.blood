@@ -1,4 +1,4 @@
-namespace chromecast.discovery
+namespace humbra_cast.discovery
 
 test "cast query contains one PTR question with multicast response" {
     let packet = query()
