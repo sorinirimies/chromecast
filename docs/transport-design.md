@@ -52,8 +52,24 @@ The latest official release endpoint returned v0.0.30 on 2027-01-01. The smalles
 The Blood 0.0.30 TLS APIs examined during this work expose `Tls.open_client`
 with `ServerName` and `TrustStore` and an established `PeerInfo` that does not
 return the peer's leaf DER. Its ordinary client handshake performs conventional
-certificate-path/name verification before returning the connection. For Cast,
-the needed safe upstream interface is not a general `insecure` switch:
+certificate-path/name verification before returning the connection.
+
+Checked again against the **installed 0.0.29** package signatures
+(`blood pkg show tls`, `blood pkg show tls.io`):
+
+| Needed capability | Present in the public surface |
+| --- | --- |
+| Start a client handshake over a socket | `tls.io.Handshake.client(config: tls.ClientConfig, fd, seed, now, now_ms, timeout_ms)` and `from_client` variants |
+| Accept a self-signed receiver during handshake | **Absent.** `tls.ClientConfig`/`Client.from_shared` take `ServerName` plus `roots: Shared<TrustStore>`; there is no provisional or unverified-handshake entry point |
+| Read the exact peer leaf DER | **Absent.** `tls.io.Stream` exposes `alpn`, `is_alive`, `peer_closed`, byte counters and I/O only; no certificate accessor exists |
+| Restrict I/O until Cast proof verifies | **Absent.** A completed handshake yields an ordinary `Stream` that accepts application writes |
+
+So the blocker is not a missing flag on an existing call: two public capabilities
+(provisional handshake, peer leaf DER) and one policy boundary (quarantined I/O)
+are missing. A capability probe in this package cannot create them, and adding an
+`insecure` switch would let a forged receiver receive the media URL.
+
+For Cast, the needed safe upstream interface is not a general `insecure` switch:
 
 - A typed, non-forgeable provisional TLS capability that has completed and
   verified the cryptographic TLS handshake but cannot be used for arbitrary
