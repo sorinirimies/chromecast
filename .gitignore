@@ -7,3 +7,4 @@
 *.o
 *.obj
 rust/target/
+/target/
