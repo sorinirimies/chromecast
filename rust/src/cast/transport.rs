@@ -116,10 +116,21 @@ impl<S: Read + Write> Transport<S> {
                 "invalid Cast frame length {size}"
             );
             if self.received.len() >= size + 4 {
-                let frame = CastMessage::parse_from_bytes(&self.received[4..size + 4])
+                // proto2 `required` fields that carry their default value may be
+                // omitted by another implementation. Decode structurally and apply
+                // the proto2 defaults, matching the Blood decoder and Chromium's
+                // tolerant readers, instead of refusing the frame.
+                let mut frame = CastMessage::default();
+                frame
+                    .merge_from_bytes(&self.received[4..size + 4])
                     .context("decode Cast frame")?;
                 self.received.drain(..size + 4);
-                ensure!(frame.is_initialized(), "missing required Cast frame fields");
+                frame
+                    .protocol_version
+                    .get_or_insert(::protobuf::EnumOrUnknown::new(ProtocolVersion::CASTV2_1_0));
+                frame
+                    .payload_type
+                    .get_or_insert(::protobuf::EnumOrUnknown::new(PayloadType::STRING));
                 ensure!(
                     frame
                         .protocol_version
@@ -466,7 +477,8 @@ mod tests {
         stream.read_exact(&mut length)?;
         let mut frame = vec![0; u32::from_be_bytes(length) as usize];
         stream.read_exact(&mut frame)?;
-        let message = CastMessage::parse_from_bytes(&frame)?;
+        let mut message = CastMessage::default();
+        message.merge_from_bytes(&frame)?;
         let payload = serde_json::from_str(message.payload_utf8())?;
         Ok((message, payload))
     }

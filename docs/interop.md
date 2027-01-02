@@ -75,7 +75,23 @@ BLOOD_NO_VERDICT_CACHE=1 blood test src/interop_tests.blood --engine native
 
 `src/interop_fixtures.blood` is generated (`--blood-out`); never edit it by hand.
 
-The Rust crate and the Blood package are not at parity today. The Blood package has no
+### The Rust side decodes the same fixtures
+
+`rust/tests/interop.rs` reads `fixtures/interop/fixtures.json` with the crate's own
+protobuf layer and asserts the same two things the Blood test asserts: every case decodes
+to the declared namespace and payload kind, re-encodes to a frame that decodes to the same
+meaning, and a truncated, short or lying 4-byte prefix is refused. The short form and the
+explicit-default form must agree.
+
+That test is also a compatibility regression. The generated Cast protobuf marks
+`protocol_version` and `payload_type` as proto2 `required`, so strict
+`parse_from_bytes` refuses four of the six fixtures, which omit those fields while
+relying on their default values. The transport therefore decodes with
+`merge_from_bytes` and fills the proto2 defaults, matching the Blood decoder; the
+test keeps that path honest by showing the strict API would still refuse. `cargo test`
+now runs 27 library tests (one manual LAN discovery test ignored) and 3 interop tests.
+
+The Rust crate and the Blood package are still not at parity: the Blood package has no
 authenticated transport because the selected compiler's TLS API cannot expose a
 quarantined handshake with the peer certificate; see `docs/transport-design.md` and
 `docs/upstream-tls.md`. Until that changes, neither library may claim working
